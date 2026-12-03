@@ -5,3 +5,6 @@ dist/
 
 # Mẫu virus thật: giữ trên máy để phân tích, không đưa mã độc lên GitHub.
 viruts/
+
+# Nhật ký tiến độ nội bộ: chỉ giữ trên máy, không đẩy lên GitHub.
+plan.md
