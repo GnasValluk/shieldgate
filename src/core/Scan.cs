@@ -59,6 +59,9 @@ namespace ShieldGate
         public int Base64Names;
         // Số thư mục giả còn lại trên ổ (kể cả thư mục chỉ còn tài liệu).
         public int FakeFolders;
+        // Số tệp được sao chép vào kho nhưng không xoá được bản gốc (ổ khoá ghi
+        // hoặc thư mục chỉ đọc). Người dùng phải xoá tay sau khi mở khoá.
+        public int ReadOnlyCopied;
     }
 
     // Kết quả xử lý thư mục giả: cách ly payload còn sót, đổi tên Base64,
@@ -196,6 +199,9 @@ namespace ShieldGate
             int seen = 0;
             WalkStats stats = new WalkStats();
             RulesData rules = Rules.Current;
+            // Ảnh chụp một lần: tệp vừa bị cách ly mà xuất hiện lại là do nguồn
+            // nào đó đang ghi lại. Không đọc tệp thiết lập cho từng tệp quét.
+            Dictionary<string, int> reinfected = Settings.RecentPcQuarantinePaths(10);
             ScanContext context = new ScanContext();
             context.Root = root;
             context.Rules = rules;
@@ -327,6 +333,13 @@ namespace ShieldGate
                 if (item != null)
                 {
                     if (item.Score == 0) item.Score = Scoring.Evaluate(item.Codes, rules);
+                    int hits;
+                    if (item.Path != null && reinfected.TryGetValue(item.Path, out hits))
+                    {
+                        item.Codes.Add("reinfected-payload");
+                        item.High = true;
+                        item.Score = Scoring.Evaluate(item.Codes, rules);
+                    }
                     // AGENTS điều 7: dấu hiệu mạnh nhưng chưa đủ điểm thì chỉ cảnh báo,
                     // không cho bảo vệ nền tự cách ly. Ngưỡng lấy từ rules.json.
                     if (item.High && item.Score < rules.ScoreThreshold) item.High = false;
@@ -438,6 +451,10 @@ namespace ShieldGate
                 }
             }
 
+            // Tep danh dau o goc o (inf.bin, Mtext.bin, ATTT.ico): bien the Docusment
+            // khong co open/shellexecute nen bo doc shortcut cu khong thay gi.
+            if (result.IsDriveRoot) AddRootMarkers(root, result, rules);
+
             result.Files = seen;
             result.Truncated = stats.Truncated;
             result.Seconds = Math.Round((DateTime.UtcNow - started).TotalSeconds, 1);
@@ -470,6 +487,73 @@ namespace ShieldGate
             item.Rel = f.Rel;
             item.Kind = kind;
             return item;
+        }
+
+        // Tim bo tep danh dau cua virus o goc o. Tra ve danh sach tep va dat
+        // iconOnly=true khi AUTORUN.INF chi co icon tro vao mot trong so do.
+        internal static List<string> RootMarkerFiles(string root, RulesData rules, out bool iconOnly)
+        {
+            iconOnly = false;
+            List<string> markers = new List<string>();
+            string iconRef = "";
+            try
+            {
+                string autorun = System.IO.Path.Combine(root, "AUTORUN.INF");
+                if (File.Exists(autorun))
+                {
+                    string text = ShieldGate.Detect.Snippet(autorun);
+                    if (text.IndexOf("[autorun]", StringComparison.OrdinalIgnoreCase) >= 0
+                        && !Regex.IsMatch(text, @"(?im)^\s*(open|shellexecute|action)\s*=")
+                        && !Regex.IsMatch(text, @"(?im)^\s*useautoplay\s*=\s*1\b"))
+                    {
+                        Match m = Regex.Match(text, @"(?im)^\s*icon\s*=\s*([^,\r\n]+)");
+                        if (m.Success)
+                        {
+                            iconRef = m.Groups[1].Value.Trim().Trim('"');
+                            iconOnly = iconRef.Length > 0;
+                        }
+                    }
+                }
+                if (rules == null) rules = Rules.Current;
+                foreach (string name in rules.RootMarkerNames)
+                {
+                    string p = System.IO.Path.Combine(root, name);
+                    if (!File.Exists(p)) continue;
+                    bool hidden;
+                    try
+                    {
+                        hidden = (File.GetAttributes(p)
+                                  & (FileAttributes.Hidden | FileAttributes.System)) != 0;
+                    }
+                    catch { hidden = false; }
+                    if (!hidden
+                        && !string.Equals(name, iconRef, StringComparison.OrdinalIgnoreCase)) continue;
+                    markers.Add(p);
+                }
+            }
+            catch { }
+            return markers;
+        }
+
+        private static void AddRootMarkers(string root, UsbScanResult result, RulesData rules)
+        {
+            bool iconOnly;
+            List<string> markers = RootMarkerFiles(root, rules, out iconOnly);
+            if (markers.Count == 0) return;
+            bool strong = markers.Count >= 2 || iconOnly;
+            foreach (string p in markers)
+            {
+                UsbItem it = new UsbItem();
+                it.Path = p;
+                it.Rel = System.IO.Path.GetFileName(p);
+                it.Kind = UsbKind.Other;
+                it.Codes.Add("root-marker");
+                it.High = strong;
+                it.Score = Scoring.Evaluate(it.Codes, rules);
+                try { it.Size = new FileInfo(p).Length; } catch { }
+                result.Items.Add(it);
+                result.Other++;
+            }
         }
 
         // ------------------------------------------------------------- cách ly
@@ -507,18 +591,18 @@ namespace ShieldGate
             failed = 0;
             batch = "";
             stopped = 0;
-            // O chi doc: dung truoc khi thu xoa / di chuyen, de khong ghi hang loat
-            // loi Windows 5 vao nhat ky va khong tao thu muc cach ly rong.
-            if (!Native.CanWrite(scan.Root))
-            {
-                Log.Write(S.Log.DriveNotWritable(scan.Root), "WARN");
-                failed = selected.Count;
-                return 0;
-            }
+            // Ổ khoá ghi ở gốc (USB vaccine đặt ACL chỉ trên E:\) vẫn có thể ghi
+            // trong thư mục con. Kiểm tra quyền ghi theo từng thư mục thay vì bỏ
+            // toàn bộ lượt; nơi nào thật sự chỉ đọc thì sao chép mẫu, giữ bản gốc.
+            bool rootWritable = Native.CanWrite(scan.Root);
+            if (!rootWritable) Log.Write(S.Log.DriveNotWritable(scan.Root), "WARN");
             stopped = StopProcesses(scan.Root);
             batch = Quarantine.NewBatch("usb_" + (scan.Drive.Length > 0 ? scan.Drive.Substring(0, 1) : "x"), "");
             int done = 0;
+            int copied = 0;
             int kept = 0;
+            Dictionary<string, bool> writable =
+                new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             List<string> folders = new List<string>();
             List<string> fakes = new List<string>();
             for (int i = 0; i < selected.Count; i++)
@@ -541,7 +625,10 @@ namespace ShieldGate
                 if (it.Kind == UsbKind.Other && WinPath.IsDir(WinPath.Ext(it.Path)))
                 {
                     int keptHere = 0;
-                    done += QuarantineTree(it.Path, scan.Root, batch, ref failed, ref keptHere);
+                    bool copyOnly = !CanWriteCached(writable, it.Path);
+                    int n = QuarantineTree(it.Path, scan.Root, batch, ref failed, ref keptHere, copyOnly);
+                    done += n;
+                    if (copyOnly) copied += n;
                     kept += keptHere;
                     if (progress != null) progress(i + 1);
                     continue;
@@ -561,8 +648,15 @@ namespace ShieldGate
                     continue;
                 }
                 string err;
-                if (Quarantine.Add(it.Path, scan.Root, batch, KindName(it.Kind), out err))
+                bool move = CanWriteCached(writable, System.IO.Path.GetDirectoryName(it.Path));
+                bool ok = move
+                    ? Quarantine.Add(it.Path, scan.Root, batch, KindName(it.Kind), out err)
+                    : Quarantine.Copy(it.Path, scan.Root, batch, KindName(it.Kind), out err);
+                if (ok)
+                {
                     done++;
+                    if (!move) copied++;
+                }
                 else if (err.Length > 0)
                 {
                     failed++;
@@ -577,21 +671,34 @@ namespace ShieldGate
             foreach (string fk in fakes)
             {
                 int keptHere = 0;
-                done += QuarantineTree(System.IO.Path.Combine(scan.Root, fk), scan.Root, batch,
-                                       ref failed, ref keptHere);
+                string fakeDir = System.IO.Path.Combine(scan.Root, fk);
+                bool copyOnly = !CanWriteCached(writable, fakeDir);
+                int n = QuarantineTree(fakeDir, scan.Root, batch, ref failed, ref keptHere, copyOnly);
+                done += n;
+                if (copyOnly) copied += n;
                 kept += keptHere;
-                if (keptHere == 0) UsbRestore.RemoveWrapper(scan.Root, fk);
+                if (!copyOnly && keptHere == 0) UsbRestore.RemoveWrapper(scan.Root, fk);
             }
 
             // Tra du lieu tu thu muc khong ten ra goc o, roi xoa thu muc rong do.
-            if (folders.Count > 0)
+            // Ổ chỉ đọc thì không thể chuyển; báo để người dùng làm tay.
+            if (folders.Count > 0 && rootWritable)
             {
                 RestoreResult rr = UsbRestore.Restore(scan.Root, folders, null);
                 done += rr.DirsRemoved;
                 failed += rr.DirsLeft;
                 if (rr.Moved > 0) done += SweepRestored(scan.Root, batch);
             }
+            else if (folders.Count > 0)
+            {
+                failed += folders.Count;
+            }
 
+            if (copied > 0)
+            {
+                scan.ReadOnlyCopied = copied;
+                Log.Write(S.Log.ReadOnlyCopied(copied, scan.Root), "WARN");
+            }
             Log.Write(S.Log.QuarantineSummary(done, scan.Root, failed));
             if (kept > 0) Log.Write(S.Log.FakeFolderKept(kept, scan.Root), "INFO");
 
@@ -603,6 +710,18 @@ namespace ShieldGate
                 batch = "";
             }
             return done;
+        }
+
+        // Ghi nhớ quyền ghi theo thư mục: mỗi thư mục chỉ thử một lần, tránh tạo
+        // hàng trăm tệp dò trong cùng một lượt.
+        private static bool CanWriteCached(Dictionary<string, bool> cache, string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return false;
+            bool value;
+            if (cache.TryGetValue(dir, out value)) return value;
+            value = Native.CanWrite(dir);
+            cache[dir] = value;
+            return value;
         }
 
         private static bool HasQuarantinedFile(string batch)
@@ -620,6 +739,14 @@ namespace ShieldGate
         public static int QuarantineTree(string dir, string root, string batch,
                                          ref int failed, ref int kept)
         {
+            return QuarantineTree(dir, root, batch, ref failed, ref kept, false);
+        }
+
+        // copyOnly: thư mục không ghi được (ổ khoá ghi) — sao chép payload vào kho,
+        // giữ nguyên bản gốc và không xoá thư mục. Người dùng xoá tay sau khi mở khoá.
+        public static int QuarantineTree(string dir, string root, string batch,
+                                         ref int failed, ref int kept, bool copyOnly)
+        {
             int n = 0;
             kept = 0;
             if (!CleanLock.Enter(60000))
@@ -636,13 +763,17 @@ namespace ShieldGate
                     // Tai lieu / anh / tep cua nguoi dung: khong dong vao.
                     if (!UsbRestore.IsPayloadFile(t.Name)) { kept++; continue; }
                     string err;
-                    if (Quarantine.Add(t.Path, root, batch, "fake-folder", out err)) n++;
+                    bool ok = copyOnly
+                        ? Quarantine.Copy(t.Path, root, batch, "fake-folder", out err)
+                        : Quarantine.Add(t.Path, root, batch, "fake-folder", out err);
+                    if (ok) n++;
                     else if (err.Length > 0)
                     {
                         failed++;
                         Log.Write(S.Log.QuarantineFailed(t.Path, err), "ERROR");
                     }
                 }
+                if (copyOnly) return n;
                 dirs.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
                 foreach (string d in dirs)
                 {
@@ -873,9 +1004,9 @@ namespace ShieldGate
     {
         RunValue, WinlogonShell, WinlogonUserinit, AppInit,
         MountPoint, StartupFile, Task, Process, Service, Defender,
-        DroppedFile, FakeProcess,
-        DriveShortcut, DriveFakeFolder, DriveHiddenFolder, DriveExe,
-        WmiConsumer, LnkAssoc, RegHealth
+        DroppedFile, FakeProcess, SideloadProcess,
+        DriveShortcut, DriveFakeFolder, DriveHiddenFolder, DriveExe, DriveMarker,
+        WmiConsumer, LnkAssoc, RegHealth, ReinfectSource
     }
 
     internal sealed class PcItem
@@ -936,6 +1067,7 @@ namespace ShieldGate
                 {
                     case PcKind.DriveShortcut:
                     case PcKind.DriveExe:
+                    case PcKind.DriveMarker:
                     case PcKind.DriveFakeFolder:
                     case PcKind.DriveHiddenFolder:
                         return true;
@@ -959,6 +1091,8 @@ namespace ShieldGate
             {
                 @"Software\Microsoft\Windows\CurrentVersion\Run",
                 @"Software\Microsoft\Windows\CurrentVersion\RunOnce",
+                @"Software\Microsoft\Windows\CurrentVersion\RunServices",
+                @"Software\Microsoft\Windows\CurrentVersion\RunServicesOnce",
                 @"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Run",
                 @"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\RunOnce",
                 @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run"
@@ -1093,6 +1227,7 @@ namespace ShieldGate
             if (stage != null) stage(S.Pc.StageServices);
             ScanServices(list);
             LinkProcessesToPayloads(list);
+            ScanUserProcesses(list);
 
             // Cac o dia va thu muc nguoi dung: noi virus tha shortcut/thu muc gia
             // va giau du lieu. Quet goc o de tim ban sao tren may bi nhiem.
@@ -1100,6 +1235,10 @@ namespace ShieldGate
             if (stage != null) stage(S.Pc.StageDrives);
             ScanDriveRoots(list);
             ScanUserFolders(list);
+
+            // Tệp đã bị cách ly mà vẫn có mặt: ghi rõ để người dùng biết phải
+            // xử lý nguồn (tiến trình/tác vụ) chứ không chỉ cách ly lại.
+            ScanResurrected(list, Settings.RecentPcQuarantinePaths(10));
 
             // WMI co the chay script moi khi cam USB ma khong co tien trinh thuong tru.
             if (cancelled != null && cancelled()) return list;
@@ -1628,6 +1767,130 @@ namespace ShieldGate
         }
 
 
+        // Tiến trình chạy từ thư mục người dùng ghi được. Bộ lọc cũ chỉ bắt tên
+        // số/ổ rời nên bỏ sót opera.exe (có chữ ký) chạy cạnh adback.dat trong
+        // ProgramData — nguồn ghi lại adback.dat sau mỗi lần cách ly.
+        private static void ScanUserProcesses(List<PcItem> findings)
+        {
+            HashSet<int> known = new HashSet<int>();
+            HashSet<string> knownFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (PcItem x in findings)
+            {
+                if (x.Kind == PcKind.Process || x.Kind == PcKind.FakeProcess)
+                {
+                    int id;
+                    if (x.Data.ContainsKey("pid") && int.TryParse(Convert.ToString(x.Data["pid"]), out id))
+                        known.Add(id);
+                }
+                string p = Str(x, "path");
+                if (p.Length > 0) knownFiles.Add(p);
+            }
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string selfPath = "";
+            try { selfPath = Process.GetCurrentProcess().MainModule.FileName; }
+            catch { }
+            int self = Process.GetCurrentProcess().Id;
+            try
+            {
+                ManagementScope scope = new ManagementScope(@"\\.\root\cimv2");
+                scope.Connect();
+                ManagementObjectSearcher s = new ManagementObjectSearcher(scope, new ObjectQuery(
+                    "SELECT ProcessId, Name, ExecutablePath FROM Win32_Process"));
+                s.Options.Timeout = TimeSpan.FromSeconds(10);
+                foreach (ManagementBaseObject o in s.Get())
+                {
+                    ManagementObject mo = o as ManagementObject;
+                    if (mo == null) continue;
+                    try
+                    {
+                        string path = Convert.ToString(mo["ExecutablePath"]);
+                        if (string.IsNullOrEmpty(path)) continue;
+                        if (path.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(path, selfPath, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (Paths.IsUnder(path, Paths.Root)) continue;
+                        if (!ShieldGate.Detect.IsUserWritablePath(path)) continue;
+                        int pid = Convert.ToInt32(mo["ProcessId"]);
+                        if (pid == self || known.Contains(pid)) continue;
+                        string leaf = System.IO.Path.GetFileName(path).ToLowerInvariant();
+                        bool numeric = Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$");
+                        bool sibling = ShieldGate.Detect.HasPayloadSibling(
+                            System.IO.Path.GetDirectoryName(path));
+                        bool unsigned = !ShieldGate.Detect.IsSigned(path);
+                        bool temp = Regex.IsMatch(path.ToLowerInvariant(),
+                            @"\\(temp|programdata)\\");
+                        // Chỉ báo khi có dấu hiệu mạnh: tên số, cạnh payload, hoặc
+                        // không chữ ký trong Temp/ProgramData. Ứng dụng portable có
+                        // chữ ký ở Downloads/Desktop không bị làm phiền.
+                        if (!numeric && !sibling && !(unsigned && temp)) continue;
+
+                        PcItem i = New(sibling ? PcKind.SideloadProcess : PcKind.FakeProcess,
+                            true, Convert.ToString(mo["Name"]),
+                            path + "  [PID " + pid + "]  (chay tu thu muc nguoi dung"
+                            + (sibling ? ", canh payload, sideload-process"
+                                       : (unsigned ? ", khong chu ky" : "")) + ")");
+                        i.Data["pid"] = pid;
+                        i.Data["path"] = path;
+                        findings.Add(i);
+                        known.Add(pid);
+
+                        if (!knownFiles.Contains(path))
+                        {
+                            PcItem f = New(PcKind.DroppedFile, true,
+                                System.IO.Path.GetFileName(path),
+                                "process-image  ->  " + path);
+                            f.Data["path"] = path;
+                            f.Data["root"] = System.IO.Path.GetDirectoryName(path);
+                            findings.Add(f);
+                            knownFiles.Add(path);
+                        }
+                    }
+                    catch { }
+                    finally { try { mo.Dispose(); } catch { } }
+                }
+            }
+            catch { }
+        }
+
+        // Tệp đã được cách ly trong ít phút gần đây nhưng nay lại có mặt. Nguồn
+        // tái sinh (tiến trình/tác vụ/WMI) vẫn đang chạy; chỉ cách ly lại sẽ lặp.
+        private static void ScanResurrected(List<PcItem> findings,
+                                            Dictionary<string, int> reinfected)
+        {
+            if (reinfected == null || reinfected.Count == 0) return;
+            HashSet<string> covered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (PcItem x in findings)
+            {
+                string p = Str(x, "path");
+                if (p.Length > 0 && IsFileKind(x.Kind)) covered.Add(p);
+            }
+            // Gắn cảnh báo vào mục đã có, để không cách ly trùng một đường dẫn.
+            foreach (PcItem x in findings)
+            {
+                string p = Str(x, "path");
+                int count;
+                if (p.Length == 0 || !reinfected.TryGetValue(p, out count)) continue;
+                try { if (!File.Exists(p)) continue; } catch { continue; }
+                x.High = true;
+                string detail = x.Detail ?? "";
+                if (detail.IndexOf("reinfected-payload", StringComparison.Ordinal) < 0)
+                    x.Detail = detail + S.Pc.ReinfectedSuffix(count);
+            }
+            // Đường dẫn được ghi nhớ nhưng lần quét này không tạo mục nào (thư mục
+            // ngoài phạm vi quét): vẫn báo để người dùng thấy nguồn tái sinh.
+            foreach (KeyValuePair<string, int> kv in reinfected)
+            {
+                string p = kv.Key;
+                if (p.Length == 0 || covered.Contains(p)) continue;
+                try { if (!File.Exists(p)) continue; } catch { continue; }
+                PcItem r = New(PcKind.ReinfectSource, true, System.IO.Path.GetFileName(p),
+                               p + "  ->  reinfected-payload x" + kv.Value);
+                r.Data["path"] = p;
+                r.Data["root"] = System.IO.Path.GetDirectoryName(p);
+                findings.Add(r);
+                covered.Add(p);
+            }
+        }
+
         // Gốc các ổ cố định và ổ rời: cùng cấu trúc shortcut/thư mục giả như USB,
         // nên dùng lại bộ dò của UsbScan thay vì viết luật riêng.
         private static void ScanDriveRoots(List<PcItem> findings)
@@ -1654,7 +1917,11 @@ namespace ShieldGate
                                                it.Path + "  ->  " + string.Join("; ", it.Codes.ToArray()));
                                 i.Data["root"] = root;
                                 i.Data["folder"] = it.FolderName;
-                                MarkDriveManual(i, root);
+                                // Gốc ổ bị USB vaccine khoá ghi nhưng thư mục con vẫn
+                                // ghi được: vẫn cho sửa theo từng thư mục.
+                                if (!DriveWritableForFix(root)
+                                    && !Native.CanWrite(System.IO.Path.Combine(root, it.FolderName)))
+                                    i.ManualReason = S.Pc.DriveLocked;
                                 findings.Add(i);
                             }
                             else if (it.Kind == UsbKind.HiddenFolder)
@@ -1679,6 +1946,18 @@ namespace ShieldGate
                             else if (it.Kind == UsbKind.RootExe && it.High)
                             {
                                 PcItem i = New(PcKind.DriveExe, true, System.IO.Path.GetFileName(it.Path),
+                                               it.Path + "  ->  " + string.Join("; ", it.Codes.ToArray()));
+                                i.Data["path"] = it.Path;
+                                i.Data["root"] = root;
+                                MarkDriveManual(i, root);
+                                findings.Add(i);
+                            }
+                            else if (it.Kind == UsbKind.Other && it.Codes.Contains("root-marker"))
+                            {
+                                // inf.bin/Mtext.bin/ATTT.ico: bien the Docusment khong
+                                // co open/shellexecute trong autorun.inf.
+                                PcItem i = New(PcKind.DriveMarker, true,
+                                               System.IO.Path.GetFileName(it.Path),
                                                it.Path + "  ->  " + string.Join("; ", it.Codes.ToArray()));
                                 i.Data["path"] = it.Path;
                                 i.Data["root"] = root;
@@ -1867,12 +2146,25 @@ namespace ShieldGate
                     try { if (Directory.Exists(path)) continue; }
                     catch { continue; }
                     string ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
-                    if (!ShieldGate.Detect.ScriptExts.Contains(ext) && ext != ".lnk") continue;
+                    bool isExe = ext == ".exe" || ext == ".scr" || ext == ".com" || ext == ".pif";
+                    if (!ShieldGate.Detect.ScriptExts.Contains(ext) && ext != ".lnk" && !isExe) continue;
                     FileAttributes attrs = File.GetAttributes(path);
                     List<string> why;
-                    bool bad = ext == ".lnk"
-                        ? ShieldGate.Detect.LnkVerdict(path, folder, attrs, out why)
-                        : ShieldGate.Detect.ScriptVerdict(path, attrs, 0, out why);
+                    bool bad;
+                    if (isExe)
+                    {
+                        // Thư mục Startup hầu như chỉ có shortcut; tệp chạy thật ở
+                        // đây là bất thường. Bỏ qua tệp có chữ ký hợp lệ.
+                        bad = !ShieldGate.Detect.IsSigned(path);
+                        why = new List<string>();
+                        if (bad) why.Add("unsigned-startup-exe");
+                    }
+                    else
+                    {
+                        bad = ext == ".lnk"
+                            ? ShieldGate.Detect.LnkVerdict(path, folder, attrs, out why)
+                            : ShieldGate.Detect.ScriptVerdict(path, attrs, 0, out why);
+                    }
                     if (!bad) continue;
                     PcItem i = New(PcKind.StartupFile, true, System.IO.Path.GetFileName(path),
                                    string.Join("; ", why.ToArray()) + "  ->  " + path);
@@ -2033,12 +2325,22 @@ namespace ShieldGate
             okCount = 0;
             failCount = 0;
             string batch = Quarantine.NewBatch("pc", "");
+            // Tệp đã cách ly được ghi nhớ để lần quét sau biết virus tạo lại.
+            List<string> quarantined = new List<string>();
             // Dừng tiến trình trước, rồi mới xoá cơ chế khởi động và tệp. Nếu xoá
             // tác vụ trước, tiến trình đang chạy sẽ tạo lại ngay trong cùng lượt.
             List<PcItem> ordered = new List<PcItem>();
+            // Cùng một đường dẫn có thể xuất hiện ở nhiều mục (payload, tiến trình,
+            // mục bị tạo lại). Chỉ cách ly một lần, tránh mục thứ hai báo lỗi.
+            HashSet<string> seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int pass = 0; pass < 4; pass++)
                 foreach (PcItem f in items)
-                    if (f.Fixable && FixPass(f.Kind) == pass) ordered.Add(f);
+                {
+                    if (!f.Fixable || FixPass(f.Kind) != pass) continue;
+                    string p = Str(f, "path");
+                    if (IsFileKind(f.Kind) && p.Length > 0 && !seenFiles.Add(p)) continue;
+                    ordered.Add(f);
+                }
             // Ổ có thể đang bị chính ShieldGate khoá ghi: tạm mở đúng lúc sửa
             // rồi bật lại trong finally, giống luồng quét USB.
             bool paused = NeedsWritePause(ordered) && Policy.BeginCleanPause();
@@ -2074,6 +2376,7 @@ namespace ShieldGate
                                 break;
                             case PcKind.StartupFile:
                                 ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch, "startup", out err);
+                                if (ok) quarantined.Add(Str(f, "path"));
                                 break;
                             case PcKind.Task:
                                 ok = RemoveTask(Str(f, "path"), Str(f, "name"), out err);
@@ -2083,6 +2386,21 @@ namespace ShieldGate
                                 break;
                             case PcKind.DroppedFile:
                                 ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch, "dropped", out err);
+                                if (ok) quarantined.Add(Str(f, "path"));
+                                break;
+                            case PcKind.ReinfectSource:
+                                ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch,
+                                                    "resurrected", out err);
+                                if (ok) quarantined.Add(Str(f, "path"));
+                                break;
+                            case PcKind.DriveMarker:
+                                if (!Native.CanWrite(Str(f, "root")))
+                                {
+                                    err = S.Err.DriveReadOnly(Str(f, "root"));
+                                    break;
+                                }
+                                ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch,
+                                                    "drive-marker", out err);
                                 break;
                             case PcKind.DriveShortcut:
                             case PcKind.DriveExe:
@@ -2095,19 +2413,28 @@ namespace ShieldGate
                             case PcKind.DriveFakeFolder:
                                 string folder = Str(f, "folder");
                                 string droot = Str(f, "root");
-                                // Ổ chỉ đọc: đừng thử cách ly từng tệp (mỗi tệp sẽ là một lỗi
-                                // Windows 5 trong nhật ký). Báo một lần cho cả mục.
-                                if (!Native.CanWrite(droot))
+                                string folderPath = System.IO.Path.Combine(droot, folder);
+                                // Gốc ổ khoá ghi (USB vaccine) nhưng thư mục con vẫn ghi
+                                // được: vẫn cách ly theo thư mục. Nơi thật sự chỉ đọc
+                                // thì sao chép mẫu vào kho, giữ bản gốc cho người dùng.
+                                bool rootWritable = Native.CanWrite(droot);
+                                bool folderWritable = Native.CanWrite(folderPath);
+                                if (!rootWritable && !folderWritable)
                                 {
                                     err = S.Err.DriveReadOnly(droot);
                                     break;
                                 }
+                                bool copyOnly = !folderWritable;
                                 int innerFail = 0;
                                 int innerKept = 0;
-                                UsbScan.QuarantineTree(System.IO.Path.Combine(droot, folder), droot, batch,
-                                                       ref innerFail, ref innerKept);
-                                if (innerKept == 0) UsbRestore.RemoveWrapper(droot, folder);
+                                int innerDone = UsbScan.QuarantineTree(folderPath, droot, batch,
+                                                                       ref innerFail, ref innerKept,
+                                                                       copyOnly);
+                                if (!copyOnly && innerKept == 0)
+                                    UsbRestore.RemoveWrapper(droot, folder);
                                 ok = innerFail == 0;
+                                if (copyOnly && innerDone > 0)
+                                    Log.Write(S.Log.ReadOnlyCopied(innerDone, droot), "WARN");
                                 if (innerKept > 0) Log.Write(S.Log.FakeFolderKept(innerKept, droot), "INFO");
                                 if (innerFail > 0) err = S.Err.Unknown;
                                 break;
@@ -2139,6 +2466,7 @@ namespace ShieldGate
                                 break;
                             case PcKind.Process:
                             case PcKind.FakeProcess:
+                            case PcKind.SideloadProcess:
                                 ok = StopOne(f, out err);
                                 break;
                         }
@@ -2148,6 +2476,7 @@ namespace ShieldGate
                     // Tệp đã biến mất (bảo vệ nền vừa xử lý) không phải lỗi cần báo.
                     if (!ok && err.Length == 0
                         && (f.Kind == PcKind.StartupFile || f.Kind == PcKind.DroppedFile
+                            || f.Kind == PcKind.ReinfectSource || f.Kind == PcKind.DriveMarker
                             || f.Kind == PcKind.DriveShortcut || f.Kind == PcKind.DriveExe))
                         ok = true;
 
@@ -2162,16 +2491,41 @@ namespace ShieldGate
             }
             try { Settings.SetPcFixEvent(okCount, failCount); }
             catch { }
+            // Ghi nhớ sau khi sửa xong, một lần cho cả lượt (không ghi settings
+            // cho từng tệp). Lần quét sau thấy lại cùng đường dẫn sẽ cảnh báo.
+            if (quarantined.Count > 0)
+            {
+                try { Settings.NotePcQuarantineMany(quarantined); }
+                catch { }
+            }
         }
 
         // Thứ tự sửa: 0 tiến trình/dịch vụ, 1 tác vụ/WMI, 2 startup/registry,
         // 3 tệp. Tách hàm để self-test kiểm được mà không cần chạy schtasks.
+        // Mục thao tác trên một tệp cụ thể: dùng để chống trùng theo đường dẫn.
+        private static bool IsFileKind(PcKind kind)
+        {
+            switch (kind)
+            {
+                case PcKind.StartupFile:
+                case PcKind.DroppedFile:
+                case PcKind.ReinfectSource:
+                case PcKind.DriveMarker:
+                case PcKind.DriveShortcut:
+                case PcKind.DriveExe:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         internal static int FixPass(PcKind kind)
         {
             switch (kind)
             {
                 case PcKind.Process:
                 case PcKind.FakeProcess:
+                case PcKind.SideloadProcess:
                 case PcKind.Service: return 0;
                 case PcKind.Task:
                 case PcKind.WmiConsumer: return 1;

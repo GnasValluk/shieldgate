@@ -248,6 +248,50 @@ namespace ShieldGate
             return Environment.ExpandEnvironmentVariables(p.Trim());
         }
 
+        // Đường dẫn nằm trong thư mục người dùng ghi được hoặc trên ổ rời. Dùng
+        // cho mục khởi động: virus hay đặt dropper .bat/.exe ở %TEMP%, ProgramData
+        // hoặc ngay trên USB để tự chạy lại sau khi tệp chính bị cách ly.
+        public static bool IsUserWritablePath(string path)
+        {
+            try
+            {
+                string p = Environment.ExpandEnvironmentVariables((path ?? "").Trim().Trim('"', '\''));
+                if (p.Length < 4) return false;
+                if (p.Length > 2 && p[1] == ':')
+                {
+                    try
+                    {
+                        if (new DriveInfo(p.Substring(0, 1)).DriveType == DriveType.Removable)
+                            return true;
+                    }
+                    catch { }
+                }
+                string low = p.ToLowerInvariant();
+                return Regex.IsMatch(low,
+                    @"\\(appdata|temp|programdata|users\\public|downloads|desktop|documents)\\");
+            }
+            catch { return false; }
+        }
+
+        // Thư mục chứa tệp payload hoặc DLL sideload đã biết. opera.exe có chữ ký
+        // chạy cạnh adback.dat/opera_elf.dll là dấu hiệu mạnh của bản Docusment.
+        public static bool HasPayloadSibling(string dir)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return false;
+                RulesData rules = Rules.Current;
+                // Chỉ tên payload đã biết. Không dùng danh sách DLL sideload chung:
+                // System32 có sẵn version.dll/winmm.dll nên sẽ báo nhầm mọi exe hệ thống.
+                foreach (string f in Directory.GetFiles(dir))
+                {
+                    if (rules.IsPayloadName(Path.GetFileName(f))) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
         // Lenh khoi dong tro vao tep chay co vi tri / ten dang ngo, du khong co script.
         public static string ExeLocationReason(string cmd)
         {
@@ -256,9 +300,12 @@ namespace ShieldGate
                 string exe = ExePathOf(cmd);
                 if (exe.Length < 4) return null;
                 string ext = Path.GetExtension(exe).ToLowerInvariant();
-                if (ext != ".exe" && ext != ".scr" && ext != ".com" && ext != ".pif") return null;
+                bool isExe = ext == ".exe" || ext == ".scr" || ext == ".com" || ext == ".pif";
+                // PersistExts có cả .exe; nhánh script chỉ dành cho đuôi không phải PE.
+                bool isScript = Rules.Current.PersistExts.Contains(ext) && !isExe;
+                if (!isExe && !isScript) return null;
                 string leaf = Path.GetFileName(exe);
-                if (Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$")) return "odd-exe-name";
+                bool numeric = Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$");
                 string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
                 bool inWin = win.Length > 0 && exe.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase);
                 if (SystemNames.Contains(leaf) && !inWin) return "fake-system-name";
@@ -266,23 +313,39 @@ namespace ShieldGate
                 string low = exe.ToLowerInvariant();
                 if (low.Contains("\\$recycle.bin\\") || low.Contains("\\recycler\\")) return "run-from-recycler";
 
+                bool removable = false;
                 if (exe.Length > 2 && exe[1] == ':')
                 {
                     try
                     {
-                        if (new DriveInfo(exe.Substring(0, 1)).DriveType == DriveType.Removable)
-                            return "run-from-removable";
+                        removable = new DriveInfo(exe.Substring(0, 1)).DriveType == DriveType.Removable;
                     }
                     catch { }
                 }
 
+                // Script (.bat/.cmd/.vbs...) trong vùng người dùng ghi được: dropper
+                // của biến thể Docusment là 1.bat trong %TEMP% hoặc trên USB.
+                if (isScript)
+                    return (removable || IsUserWritablePath(exe)) ? "script-in-drop-folder" : null;
+
+                if (removable) return "run-from-removable";
+
                 string dir = (Path.GetDirectoryName(exe) ?? "").TrimEnd('\\');
-                foreach (string d in DropDirs())
-                    if (string.Equals(d, dir, StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (File.Exists(exe) && !IsSigned(exe)) return "unsigned-exe-in-drop-folder";
-                        break;
-                    }
+                if (!File.Exists(exe))
+                {
+                    // Mục khởi động trỏ vào tệp đã bị cách ly. Chỉ báo khi đường
+                    // dẫn còn mang dấu hiệu payload/script, tránh báo nhầm ứng
+                    // dụng đã gỡ (Update.exe trong AppData chẳng hạn).
+                    if (PayloadNames.Contains(leaf) || numeric
+                        || (isScript && IsUserWritablePath(exe)))
+                        return "missing-payload-path";
+                    return null;
+                }
+                if (numeric) return "odd-exe-name";
+                // Tệp chạy hợp lệ có chữ ký vẫn đáng ngờ nếu nằm cạnh payload:
+                // opera.exe + opera_elf.dll/adback.dat là mẫu sideloading.
+                if (HasPayloadSibling(dir)) return "payload-sibling";
+                if (IsUserWritablePath(exe) && !IsSigned(exe)) return "unsigned-exe-in-drop-folder";
             }
             catch { }
             return null;
@@ -302,6 +365,9 @@ namespace ShieldGate
                 string leaf = Path.GetFileName(exe);
                 if (PayloadNames.Contains(leaf)) return "payload-file";
                 if (Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$")) return "odd-exe-name";
+                string ext = Path.GetExtension(exe).ToLowerInvariant();
+                bool isScript = Rules.Current.PersistExts.Contains(ext)
+                                && ext != ".exe" && ext != ".scr" && ext != ".com" && ext != ".pif";
 
                 if (!Path.IsPathRooted(exe))
                 {
@@ -312,7 +378,17 @@ namespace ShieldGate
                 string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
                 if (win.Length > 0 && exe.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase))
                     return null;
-                if (!File.Exists(exe)) return null;
+                if (!File.Exists(exe))
+                {
+                    // Muc khoi dong/task tro vao dropper da bi cach ly (1.bat/1.exe
+                    // trong %TEMP% hoac tren USB). Day la nguon lay tai sinh.
+                    if (IsUserWritablePath(exe) && (isScript || PayloadNames.Contains(leaf)))
+                        return "missing-payload-path";
+                    return null;
+                }
+
+                if (isScript)
+                    return IsUserWritablePath(exe) ? "script-in-drop-folder" : null;
 
                 if (IsPayloadFile(exe)) return "payload-file";
                 if (exe.Length > 2 && exe[1] == ':')
@@ -689,6 +765,32 @@ namespace ShieldGate
             if (Regex.IsMatch(text, @"(?im)^\s*action\s*=\s*open\s*$")
                 && Regex.IsMatch(text, @"(?im)^\s*icon\s*=.*shell32\.dll\s*,\s*4\b"))
                 reasons.Add("autorun-icon");
+            // Bien the Docusment: AUTORUN.INF chi co icon=ATTT.ico (tep an+he thong
+            // ngay canh), khong co open/shellexecute. Mot minh chua du de cach ly.
+            if (reasons.Count == 0)
+            {
+                Match m = Regex.Match(text, @"(?im)^\s*icon\s*=\s*([^,\r\n]+)");
+                if (m.Success)
+                {
+                    string icon = m.Groups[1].Value.Trim().Trim('"');
+                    if (icon.Length > 0 && icon.IndexOf('%') < 0
+                        && !Regex.IsMatch(icon, @"(?i)(shell32|imageres|explorer)\.(dll|exe)"))
+                    {
+                        try
+                        {
+                            string dir = Path.GetDirectoryName(path);
+                            string full = Path.Combine(dir, icon);
+                            if (File.Exists(full))
+                            {
+                                FileAttributes a = File.GetAttributes(full);
+                                if ((a & (FileAttributes.Hidden | FileAttributes.System)) != 0)
+                                    reasons.Add("autorun-icon-only");
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
             return reasons.Count > 0;
         }
 
@@ -708,12 +810,12 @@ namespace ShieldGate
             string primary = ExePathOf(cmd);
             List<string> candidates = new List<string>();
             List<string> quoted = new List<string>();
-            foreach (Match m in Regex.Matches(cmd, "\"([^\"]+\\.(exe|scr|com|pif))\""))
+            foreach (Match m in Regex.Matches(cmd, "\"([^\"]+\\.(exe|scr|com|pif|bat|cmd|vbs|vbe|js|jse|wsf|hta|ps1))\""))
             {
                 quoted.Add(m.Groups[1].Value);
                 candidates.Add(m.Groups[1].Value);
             }
-            foreach (Match m in Regex.Matches(cmd, @"(?i)([^\s""']+\.(exe|scr|com|pif))"))
+            foreach (Match m in Regex.Matches(cmd, @"(?i)([^\s""']+\.(exe|scr|com|pif|bat|cmd|vbs|vbe|js|jse|wsf|hta|ps1))"))
             {
                 string part = m.Groups[1].Value;
                 bool insideQuoted = false;

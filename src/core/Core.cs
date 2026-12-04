@@ -16,7 +16,7 @@ namespace ShieldGate
     internal static class AppInfo
     {
         public const string Name = "ShieldGate";
-        public const string Version = "3.3.2";
+        public const string Version = "3.3.3";
         // Địa chỉ công khai của kho mã nguồn; nút GitHub ở trang Giới thiệu dùng.
         public const string ProjectUrl = "https://github.com/GnasValluk/shieldgate";
         public const string TaskName = "ShieldGate USB Guard";
@@ -713,6 +713,20 @@ namespace ShieldGate
 
         public static bool Add(string path, string root, string batch, string reason, out string error)
         {
+            return AddCore(path, root, batch, reason, false, out error);
+        }
+
+        // Sao chép mẫu vào kho nhưng giữ nguyên bản gốc: dùng cho ổ chỉ đọc hoặc
+        // thư mục bị khoá ghi. Người dùng vẫn thấy danh sách để xoá tay sau khi
+        // mở khoá; bản sao trong kho là bằng chứng và để đối chiếu.
+        public static bool Copy(string path, string root, string batch, string reason, out string error)
+        {
+            return AddCore(path, root, batch, reason, true, out error);
+        }
+
+        private static bool AddCore(string path, string root, string batch, string reason,
+                                    bool keepSource, out string error)
+        {
             error = "";
             // Không bao giờ cách ly chính kho cách ly. Đây là hàng rào cuối:
             // kể cả khi một đường dẫn lọt vào danh sách chọn (pipe cũ, danh
@@ -770,14 +784,15 @@ namespace ShieldGate
                 if (WinPath.Exists(from)) WinPath.DeleteFile(WinPath.Ext(dest));
                 // Antivirus (Defender) chặn đọc tệp này vì nó là mã độc: không sao lưu được,
                 // nên xoá thẳng khỏi ổ. Antivirus vẫn giữ bản của nó trong lịch sử bảo vệ.
-                if ((code == 225 || code == 226) && RemoveFlagged(path))
+                // Ổ chỉ đọc thì không xoá: bản gốc phải do người dùng xử lý.
+                if (!keepSource && (code == 225 || code == 226) && RemoveFlagged(path))
                 {
                     error = "";
                     reason = reason + "; antivirus-blocked, deleted";
                 }
                 else return false;
             }
-            else
+            else if (!keepSource)
             {
                 WinPath.SetNormal(from);
                 if (!WinPath.DeleteFile(from))
@@ -795,7 +810,7 @@ namespace ShieldGate
             string row = string.Join(",", new string[]
             {
                 Csv(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")),
-                Csv(path), Csv(dest), Csv(reason),
+                Csv(path), Csv(dest), Csv(reason + (keepSource ? "; copy-only" : "")),
                 size.ToString(CultureInfo.InvariantCulture), Csv(sha)
             });
             try
@@ -804,7 +819,8 @@ namespace ShieldGate
                                    row + "\r\n", new UTF8Encoding(true));
             }
             catch { }
-            Log.Write(S.Log.Quarantined(path, reason), "WARN");
+            Log.Write(keepSource ? S.Log.QuarantinedCopy(path, reason)
+                                 : S.Log.Quarantined(path, reason), "WARN");
             return true;
         }
 

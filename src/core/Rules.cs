@@ -10,7 +10,7 @@ namespace ShieldGate
 {
     internal sealed class RulesData
     {
-        public const int CurrentVersion = 7;
+        public const int CurrentVersion = 8;
 
         public int Version = CurrentVersion;
         public int ScoreThreshold = 3;
@@ -63,6 +63,14 @@ namespace ShieldGate
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Tep chay moi o goc o voi ten chung chung (USB.exe, Update.exe).
         public readonly HashSet<string> RootDecoyExes =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Tep danh dau cua bien the Docusment o goc o (inf.bin, Mtext.bin, ATTT.ico).
+        // Chung khong phai tep chay nen bo doc shortcut cu bo qua hoan toan.
+        public readonly HashSet<string> RootMarkerNames =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Duoi tep ma mot muc khoi dong (Run/task/MountPoints) co the chay truc tiep.
+        // Dung de bat cac muc chay .bat/.cmd tu thu muc nguoi dung hoac o roi.
+        public readonly HashSet<string> PersistExts =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Mau ten shortcut gia dang o dia: "Removable Disk (F:)", "Copy of 3"...
         public readonly List<string[]> DriveNamePatterns = new List<string[]>();
@@ -402,6 +410,8 @@ namespace ShieldGate
                 MergeSet(data.PeDataExts, Json.StringList(root, "peDataExts"));
                 MergeNames(data.FakeRecycleNames, Json.StringList(root, "fakeRecycleNames"));
                 MergeNames(data.RootDecoyExes, Json.StringList(root, "rootDecoyExes"));
+                MergeNames(data.RootMarkerNames, Json.StringList(root, "rootMarkerNames"));
+                MergeSet(data.PersistExts, Json.StringList(root, "persistExts"));
                 MergePatterns(data.DriveNamePatterns, Json.AsArray(Json.Get(root, "driveNamePatterns")));
                 MergePatterns(data.AutorunPatterns, Json.AsArray(Json.Get(root, "autorunPatterns")));
                 MergeNames(data.DangerExes, Json.StringList(root, "dangerExes"));
@@ -562,6 +572,13 @@ namespace ShieldGate
                 new string[] { "RECYCLER.BIN", "RECYCLE.BIN", "$RECYCLER.BIN" }));
             MergeNames(d.RootDecoyExes, new List<string>(
                 new string[] { "usb.exe", "update.exe" }));
+            // Bien the Docusment (máy bệnh 3, 12/2026): goc o chi co icon-only
+            // AUTORUN.INF va bo ba tep danh dau nay, khong co open/shellexecute.
+            MergeNames(d.RootMarkerNames, new List<string>(
+                new string[] { "inf.bin", "Mtext.bin", "ATTT.ico" }));
+            MergeSet(d.PersistExts, new List<string>(
+                new string[] { ".exe", ".scr", ".com", ".pif", ".bat", ".cmd", ".vbs",
+                               ".vbe", ".js", ".jse", ".wsf", ".hta", ".ps1" }));
             d.DriveNamePatterns.AddRange(new string[][]
             {
                 new string[] { @"^(removable disk|usb drive|usb disk|new volume)( \([a-z]\))?$", "drive-shortcut-name" },
@@ -639,7 +656,12 @@ namespace ShieldGate
                 { "shadows-hidden-document", 5 }, { "padded-args", 3 },
                 { "drive-shortcut-name", 3 }, { "autorun-hardened", 4 },
                 { "autorun-icon", 3 }, { "pe-as-data", 5 },
-                { "fake-recycle-bin", 5 }, { "root-decoy-exe", 3 }
+                { "fake-recycle-bin", 5 }, { "root-decoy-exe", 3 },
+                // 3.3.3 - nguon lay tai sinh tren may va o khoa ghi
+                { "root-marker", 3 }, { "payload-sibling", 5 },
+                { "script-in-drop-folder", 4 }, { "missing-payload-path", 3 },
+                { "sideload-process", 5 }, { "reinfected-payload", 5 },
+                { "autorun-icon-only", 1 }
             });
             return d;
         }
@@ -647,7 +669,7 @@ namespace ShieldGate
         // Tệp mẫu: người dùng có thể sửa trực tiếp. Giữ đồng bộ với Defaults().
         public const string DefaultJson =
 @"{
-  ""version"": 7,
+  ""version"": 8,
   ""scoreThreshold"": 3,
   ""limits"": { ""maxFiles"": 150000, ""maxSeconds"": 300 },
   ""behavior"": { ""lnkBurst"": 15, ""writeBurst"": 400, ""windowSeconds"": 10, ""alertSeconds"": 600 },
@@ -664,6 +686,8 @@ namespace ShieldGate
   ""peDataExts"": [""dat"", ""ini"", ""db"", ""tmp"", ""ico"", ""log"", ""cfg""],
   ""fakeRecycleNames"": [""RECYCLER.BIN"", ""RECYCLE.BIN"", ""$RECYCLER.BIN""],
   ""rootDecoyExes"": [""usb.exe"", ""update.exe""],
+  ""rootMarkerNames"": [""inf.bin"", ""Mtext.bin"", ""ATTT.ico""],
+  ""persistExts"": [""exe"", ""scr"", ""com"", ""pif"", ""bat"", ""cmd"", ""vbs"", ""vbe"", ""js"", ""jse"", ""wsf"", ""hta"", ""ps1""],
   ""driveNamePatterns"": [[""^(removable disk|usb drive|usb disk|new volume)( \\([a-z]\\))?$"", ""drive-shortcut-name""], [""^copy of \\d+$"", ""drive-shortcut-name""], [""^.+ \\(\\d+([.,]\\d+)?\\s?(kb|mb|gb|tb|bytes?)\\)$"", ""drive-shortcut-name""], [""^\\d+([.,]\\d+)?\\s?(kb|mb|gb|tb)$"", ""drive-shortcut-name""]],
   ""autorunPatterns"": [[""(?im)^\\s*shellexecute\\s*="", ""autorun-hardened""], [""(?im)^\\s*shell\\\\(explore|autoplay|open)\\\\[^\\]\\r\\n]*command\\s*="", ""autorun-hardened""], [""(?im)^\\s*useautoplay\\s*=\\s*1\\b"", ""autorun-hardened""]],
   ""dangerExes"": [""wscript.exe"", ""cscript.exe"", ""mshta.exe"", ""cmd.exe"", ""powershell.exe"", ""pwsh.exe"", ""rundll32.exe"", ""regsvr32.exe"", ""schtasks.exe"", ""bitsadmin.exe"", ""certutil.exe"", ""msiexec.exe"", ""wmic.exe""],
@@ -688,7 +712,10 @@ namespace ShieldGate
     ""sideload-dll"": 2, ""office-macro"": 1, ""root-desktop-ini"": 3,
     ""shadows-hidden-document"": 5, ""padded-args"": 3, ""drive-shortcut-name"": 3,
     ""autorun-hardened"": 4, ""autorun-icon"": 3, ""pe-as-data"": 5,
-    ""fake-recycle-bin"": 5, ""root-decoy-exe"": 3
+    ""fake-recycle-bin"": 5, ""root-decoy-exe"": 3,
+    ""root-marker"": 3, ""payload-sibling"": 5, ""script-in-drop-folder"": 4,
+    ""missing-payload-path"": 3, ""sideload-process"": 5, ""reinfected-payload"": 5,
+    ""autorun-icon-only"": 1
   }
 }
 ";

@@ -36,7 +36,7 @@ namespace ShieldGate
             Policy.PauseAllowed = false;
 
             int passed = 0;
-            int total = 92;
+            int total = 98;
             string firstError = "";
 
             Action<string, bool> check = delegate(string what, bool ok)
@@ -2523,6 +2523,122 @@ namespace ShieldGate
 
             // 69. Mục chỉ gắn cờ phải hiện sẵn, không bị ẩn khỏi giao diện.
             check(S.Selftest.FlaggedVisible, UsbScan.ShowFlaggedByDefault);
+
+            // 70. Biến thể Docusment: bộ tệp đánh dấu ở gốc ổ và autorun chỉ icon.
+            try
+            {
+                string markerRoot = Path.Combine(root, "markers");
+                Directory.CreateDirectory(markerRoot);
+                string[] names = new string[] { "inf.bin", "Mtext.bin", "ATTT.ico" };
+                foreach (string n in names)
+                {
+                    string p = Path.Combine(markerRoot, n);
+                    File.WriteAllText(p, "x", new UTF8Encoding(false));
+                    File.SetAttributes(p, FileAttributes.Hidden | FileAttributes.System);
+                }
+                string ar = Path.Combine(markerRoot, "AUTORUN.INF");
+                File.WriteAllText(ar, "[autorun]\r\nicon=ATTT.ico\r\n", new UTF8Encoding(true));
+                bool iconOnly;
+                List<string> found = UsbScan.RootMarkerFiles(markerRoot, Rules.Current, out iconOnly);
+                List<string> verdict;
+                bool autoBad = ShieldGate.Detect.AutorunVerdict(ar, out verdict)
+                               && verdict.Contains("autorun-icon-only");
+                check(S.Selftest.RootMarkers, found.Count == 3 && iconOnly && autoBad);
+            }
+            catch (Exception e)
+            {
+                check(S.Selftest.RootMarkers, false);
+                Console.WriteLine("  " + e.Message);
+            }
+
+            // 71. Ổ khoá ghi: Copy giữ nguyên bản gốc và đánh dấu copy-only.
+            try
+            {
+                Paths.EnsureDirs();
+                string src = Path.Combine(root, "copy-only.dat");
+                File.WriteAllText(src, "mau", new UTF8Encoding(false));
+                string cb = Quarantine.NewBatch("selftest", "");
+                string err;
+                bool copied = Quarantine.Copy(src, root, cb, "test", out err);
+                bool sourceKept = File.Exists(src);
+                bool marked = false;
+                try
+                {
+                    marked = File.ReadAllText(Path.Combine(cb, "manifest.csv"))
+                        .IndexOf("copy-only", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+                catch { }
+                check(S.Selftest.CopyOnly, copied && sourceKept && marked);
+                try { Quarantine.RemoveBatch(cb); } catch { }
+                try { File.Delete(src); } catch { }
+            }
+            catch (Exception e)
+            {
+                check(S.Selftest.CopyOnly, false);
+                Console.WriteLine("  " + e.Message);
+            }
+
+            // 72. Ghi nhớ đường dẫn vừa cách ly (hex UTF-8, có dấu tiếng Việt).
+            try
+            {
+                string tracked = Path.Combine(root, "đường dẫn thử", "1.bat");
+                Settings.NotePcQuarantineMany(new List<string> { tracked });
+                System.Collections.Generic.Dictionary<string, int> recent =
+                    Settings.RecentPcQuarantinePaths(10);
+                check(S.Selftest.RecentQuarantine,
+                      Settings.PcReinfectCount(tracked, 10) == 1
+                      && recent.ContainsKey(tracked));
+            }
+            catch (Exception e)
+            {
+                check(S.Selftest.RecentQuarantine, false);
+                Console.WriteLine("  " + e.Message);
+            }
+
+            // 73. Phân biệt thư mục người dùng ghi được và thư mục hệ thống.
+            try
+            {
+                string drop = Path.Combine(Path.GetTempPath(), "shieldgate-selftest-drop", "1.bat");
+                string sys = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                                          "System32", "notepad.exe");
+                string sibDir = Path.Combine(root, "sibling");
+                Directory.CreateDirectory(sibDir);
+                File.WriteAllText(Path.Combine(sibDir, "adback.dat"), "x", new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(sibDir, "opera.exe"), "x", new UTF8Encoding(false));
+                check(S.Selftest.WritablePaths,
+                      ShieldGate.Detect.IsUserWritablePath(drop)
+                      && !ShieldGate.Detect.IsUserWritablePath(sys)
+                      && ShieldGate.Detect.HasPayloadSibling(sibDir));
+            }
+            catch (Exception e)
+            {
+                check(S.Selftest.WritablePaths, false);
+                Console.WriteLine("  " + e.Message);
+            }
+
+            // 74. Mục khởi động chạy script / trỏ payload đã mất / cạnh payload.
+            try
+            {
+                string drop = Path.Combine(Path.GetTempPath(), "shieldgate-selftest-drop", "1.bat");
+                string gone = Path.Combine(Path.GetTempPath(), "shieldgate-selftest-drop", "gone", "1.exe");
+                string sib = Path.Combine(root, "sibling", "opera.exe");
+                check(S.Selftest.NewPersistReason,
+                      ShieldGate.Detect.ExeLocationReason("\"" + drop + "\"") == "script-in-drop-folder"
+                      && ShieldGate.Detect.ExeLocationReason("\"" + gone + "\"") == "missing-payload-path"
+                      && ShieldGate.Detect.ExeLocationReason("\"" + sib + "\"") == "payload-sibling");
+            }
+            catch (Exception e)
+            {
+                check(S.Selftest.NewPersistReason, false);
+                Console.WriteLine("  " + e.Message);
+            }
+
+            // 75. Mã sideload-process và đuôi script có trong luật, không hard-code.
+            check(S.Selftest.SideloadProcess,
+                  Rules.Current.Weight("sideload-process") == 5
+                  && Rules.Current.Weight("reinfected-payload") == 5
+                  && Rules.Current.PersistExts.Contains(".bat")
+                  && Rules.Current.RootMarkerNames.Contains("inf.bin"));
 
             try { Directory.Delete(root, true); }
             catch { }

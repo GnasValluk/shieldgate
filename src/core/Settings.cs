@@ -150,6 +150,105 @@ namespace ShieldGate
             SetMany(v);
         }
 
+        // --------------------------------------------------- tái sinh trên máy
+        // Nhớ đường dẫn tệp vừa cách ly. Nếu lần quét sau (trong 10 phút) lại
+        // thấy đúng đường dẫn đó, gần như chắc chắn một tiến trình/tác vụ đang
+        // ghi lại nó. Khoá là hex UTF-8 của đường dẫn (an toàn cho key=value).
+        public static void NotePcQuarantineMany(IList<string> paths)
+        {
+            if (paths == null || paths.Count == 0) return;
+            Dictionary<string, string> v = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            long now = DateTime.UtcNow.Ticks;
+            foreach (string path in paths)
+            {
+                if (string.IsNullOrEmpty(path)) continue;
+                string key = "pcq." + Hex(path.ToLowerInvariant());
+                string old = Get(key, "");
+                int count = 0;
+                long when = 0;
+                int semi = old.IndexOf(';');
+                if (semi > 0)
+                {
+                    long.TryParse(old.Substring(0, semi), out when);
+                    int.TryParse(old.Substring(semi + 1), out count);
+                }
+                if (when <= 0
+                    || new DateTime(when, DateTimeKind.Utc).AddMinutes(10) < DateTime.UtcNow)
+                    count = 0;
+                count++;
+                v[key] = now.ToString() + ";" + count.ToString();
+            }
+            if (v.Count > 0) SetMany(v);
+        }
+
+        // Số lần cùng một đường dẫn được cách ly trong khoảng thời gian gần đây.
+        public static int PcReinfectCount(string path, int windowMinutes)
+        {
+            if (string.IsNullOrEmpty(path) || windowMinutes <= 0) return 0;
+            string old = Get("pcq." + Hex(path.ToLowerInvariant()), "");
+            int semi = old.IndexOf(';');
+            if (semi <= 0) return 0;
+            long when;
+            int count;
+            if (!long.TryParse(old.Substring(0, semi), out when)) return 0;
+            if (!int.TryParse(old.Substring(semi + 1), out count)) return 0;
+            if (when <= 0 || count <= 0) return 0;
+            if (new DateTime(when, DateTimeKind.Utc).AddMinutes(windowMinutes) < DateTime.UtcNow) return 0;
+            return count;
+        }
+
+        private static string Hex(string s)
+        {
+            byte[] b = Encoding.UTF8.GetBytes(s ?? "");
+            StringBuilder sb = new StringBuilder(b.Length * 2);
+            foreach (byte x in b) sb.Append(x.ToString("x2"));
+            return sb.ToString();
+        }
+
+        // Ảnh chụp một lần các đường dẫn vừa bị cách ly, để quét cả ổ mà không
+        // đọc tệp thiết lập cho từng tệp. Trả về path -> số lần.
+        public static Dictionary<string, int> RecentPcQuarantinePaths(int windowMinutes)
+        {
+            Dictionary<string, int> result =
+                new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (windowMinutes <= 0) return result;
+            Dictionary<string, string> map;
+            lock (Gate) { map = new Dictionary<string, string>(Map(), StringComparer.OrdinalIgnoreCase); }
+            DateTime now = DateTime.UtcNow;
+            foreach (KeyValuePair<string, string> kv in map)
+            {
+                if (!kv.Key.StartsWith("pcq.", StringComparison.OrdinalIgnoreCase)) continue;
+                string old = kv.Value ?? "";
+                int semi = old.IndexOf(';');
+                if (semi <= 0) continue;
+                long when;
+                int count;
+                if (!long.TryParse(old.Substring(0, semi), out when)) continue;
+                if (!int.TryParse(old.Substring(semi + 1), out count)) continue;
+                if (when <= 0 || count <= 0) continue;
+                DateTime t;
+                try { t = new DateTime(when, DateTimeKind.Utc); }
+                catch { continue; }
+                if (t.AddMinutes(windowMinutes) < now) continue;
+                string path = Unhex(kv.Key.Substring(4));
+                if (path.Length > 0) result[path] = count;
+            }
+            return result;
+        }
+
+        private static string Unhex(string s)
+        {
+            if (string.IsNullOrEmpty(s) || (s.Length & 1) != 0) return "";
+            try
+            {
+                byte[] b = new byte[s.Length / 2];
+                for (int i = 0; i < b.Length; i++)
+                    b[i] = Convert.ToByte(s.Substring(i * 2, 2), 16);
+                return Encoding.UTF8.GetString(b);
+            }
+            catch { return ""; }
+        }
+
         // --------------------------------------------------------------- ổ USB
 
         public static void SetDriveScan(string drive, int files, int found)

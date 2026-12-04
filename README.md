@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/license-MIT-1f5e3d?style=flat-square" alt="MIT license">
   <img src="https://img.shields.io/badge/platform-Windows%207%2B-0078d4?style=flat-square" alt="Windows 7 or later">
   <img src="https://img.shields.io/badge/.NET%20Framework-4.0-5b6472?style=flat-square" alt=".NET Framework 4.0">
-  <img src="https://img.shields.io/badge/download-699%20KB-5b6472?style=flat-square" alt="About 699 KB">
+  <img src="https://img.shields.io/badge/download-718%20KB-5b6472?style=flat-square" alt="About 718 KB">
 </p>
 
 <p align="center">

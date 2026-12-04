@@ -426,6 +426,13 @@ namespace ShieldGate
                 if (code.StartsWith("pe-as-data=", StringComparison.Ordinal)) return PeAsData(code.Substring(11));
                 if (code.StartsWith("fake-recycle-bin=", StringComparison.Ordinal)) return FakeRecycleBin(code.Substring(17));
                 if (code == "root-decoy-exe") return RootDecoyExe;
+                if (code == "root-marker") return RootMarker;
+                if (code == "autorun-icon-only") return AutorunIconOnly;
+                if (code == "payload-sibling") return PayloadSibling;
+                if (code == "script-in-drop-folder") return ScriptInDropFolder;
+                if (code == "missing-payload-path") return MissingPayloadPath;
+                if (code == "reinfected-payload") return ReinfectedPayload;
+                if (code == "sideload-process") return SideloadProcess;
                 return "";
             }
 
@@ -529,6 +536,43 @@ namespace ShieldGate
             {
                 get { return T("Tệp chạy tên chung chung ở gốc ổ (usb.exe, update.exe) — kiểm tra kỹ trước khi mở.",
                                "Executable with a generic name at the drive root (usb.exe, update.exe) — check carefully before opening."); }
+            }
+
+            // ---------------------------------------------------------- 3.3.3
+            public static string RootMarker
+            {
+                get { return T("Tệp đánh dấu của biến thể Docusment ở gốc ổ (inf.bin, Mtext.bin, ATTT.ico) — thường đi cùng AUTORUN.INF chỉ có icon.",
+                               "Docusment-variant marker at the drive root (inf.bin, Mtext.bin, ATTT.ico) — usually next to an icon-only AUTORUN.INF."); }
+            }
+            public static string AutorunIconOnly
+            {
+                get { return T("autorun.inf chỉ đặt icon trỏ vào một tệp ẩn/hệ thống ngay cạnh — chiêu đổi biểu tượng ổ, không tự chạy. Chỉ gắn cờ.",
+                               "autorun.inf only sets an icon pointing at a hidden/system file beside it — a drive-icon trick, it does not auto-run. Flagged only."); }
+            }
+            public static string PayloadSibling
+            {
+                get { return T("Chương trình có chữ ký chạy ngay cạnh tệp payload của virus (adback.dat, opera_elf.dll…) — dấu hiệu sideloading.",
+                               "A signed program runs next to the virus payload files (adback.dat, opera_elf.dll…) — a sideloading pattern."); }
+            }
+            public static string ScriptInDropFolder
+            {
+                get { return T("Mục khởi động chạy script (.bat/.vbs/.js…) trong thư mục người dùng ghi được hoặc trên ổ rời — virus dùng để tự chạy lại.",
+                               "Startup item runs a script (.bat/.vbs/.js…) in a user-writable folder or on a removable drive — a way for malware to restart itself."); }
+            }
+            public static string MissingPayloadPath
+            {
+                get { return T("Mục khởi động trỏ tới tệp payload đã bị cách ly — nguồn sẽ tạo lại tệp đó khi chạy.",
+                               "Startup item points to a quarantined payload file — the source will recreate that file when it runs."); }
+            }
+            public static string ReinfectedPayload
+            {
+                get { return T("Tệp này đã bị cách ly gần đây nhưng xuất hiện lại — đang có tiến trình/tác vụ ghi lại nó.",
+                               "This file was quarantined recently but is back — a running process or task keeps recreating it."); }
+            }
+            public static string SideloadProcess
+            {
+                get { return T("Tiến trình có chữ ký chạy cạnh payload của virus — kiểu sideloading, thường là nguồn tạo lại tệp.",
+                               "Signed process running next to virus payload — a sideloading pattern, often the source that recreates files."); }
             }
         }
 
@@ -1002,6 +1046,14 @@ namespace ShieldGate
             public static string DriveFakeFolder(string name) { return T("Thư mục giả mạo của virus trên ổ đĩa: " + name, "Virus fake folder on a drive: " + name); }
             public static string DriveHiddenFolder(string name) { return T("Thư mục không tên giấu dữ liệu trên ổ đĩa: " + name, "Nameless folder hiding data on a drive: " + name); }
             public static string DriveExe(string name) { return T("Tệp chạy giả dạng thư mục ở gốc ổ: " + name, "Executable posing as a folder at a drive root: " + name); }
+            public static string DriveMarker(string name) { return T("Tệp đánh dấu của virus ở gốc ổ: " + name, "Virus marker file at a drive root: " + name); }
+            public static string ReinfectSource(string name) { return T("Tệp bị tạo lại sau khi đã cách ly: " + name, "File recreated after quarantine: " + name); }
+            public static string SideloadProcess(string name) { return T("Chương trình có chữ ký chạy cạnh payload: " + name, "Signed program running next to payload: " + name); }
+            public static string ReinfectedSuffix(int count)
+            {
+                return T(" · đã cách ly " + count + " lần gần đây, nay xuất hiện lại",
+                         " · quarantined " + count + " time(s) recently, now back");
+            }
             public static string WmiConsumer(string name) { return T("Đăng ký sự kiện WMI có thể tự chạy mã độc: " + name, "WMI event subscription that can run malicious code: " + name); }
             public static string LnkAssoc(string name) { return T("Kiểu tệp .lnk bị đổi để mọi shortcut chạy mã lạ: " + name, "The .lnk file type was changed so every shortcut runs foreign code: " + name); }
             public static string RegHealth(string name) { return T("Registry bị phá hoại: " + name, "Damaged registry setting: " + name); }
@@ -1055,6 +1107,19 @@ namespace ShieldGate
             {
                 return T("Đã cách ly: " + path + " | " + reason,
                          "Quarantined: " + path + " | " + reason);
+            }
+            // Ổ khoá ghi: chỉ sao chép mẫu vào kho, bản gốc còn lại để người dùng xoá tay.
+            public static string QuarantinedCopy(string path, string reason)
+            {
+                return T("Đã sao chép vào kho (chưa xoá được bản gốc): " + path + " | " + reason,
+                         "Copied to quarantine (source not deleted): " + path + " | " + reason);
+            }
+            public static string ReadOnlyCopied(int count, string root)
+            {
+                return T(count + " tệp đã sao chép vào kho nhưng chưa xoá được trên " + root
+                         + " vì ổ/thư mục khoá ghi. Mở khoá rồi chạy lại để dọn hẳn.",
+                         count + " files were copied to quarantine but not deleted on " + root
+                         + " because the drive/folder is write-protected. Unlock it and run again to clean up.");
             }
             public static string QuarantineOwnData(string path)
             {
@@ -2118,6 +2183,12 @@ namespace ShieldGate
             public static string NewRuleShadowDoc { get { return T("bắt tài liệu ẩn cùng tên và tên shortcut giả ổ đĩa", "catch a hidden same-name document and a drive-named shortcut"); } }
             public static string NewRulePeData { get { return T("bắt payload PE đổi đuôi .dat và autorun shellexecute", "catch a PE payload renamed to .dat and an autorun shellexecute"); } }
             public static string NewRuleFakeRecycle { get { return T("bắt thư mục giả thùng rác có payload", "catch a fake Recycle Bin folder holding a payload"); } }
+            public static string RootMarkers { get { return T("nhận ra bộ tệp đánh dấu Docusment và autorun chỉ có icon", "recognise the Docusment marker files and an icon-only autorun"); } }
+            public static string CopyOnly { get { return T("ổ khoá ghi: sao chép mẫu vào kho, giữ nguyên bản gốc", "write-locked drive: copy the sample to quarantine and keep the source"); } }
+            public static string RecentQuarantine { get { return T("nhớ đường dẫn vừa cách ly và báo khi tệp xuất hiện lại", "remember a quarantined path and report when the file returns"); } }
+            public static string WritablePaths { get { return T("phân biệt thư mục người dùng ghi được và thư mục hệ thống", "tell user-writable folders from system folders"); } }
+            public static string NewPersistReason { get { return T("bắt script/mục khởi động trỏ vào thư mục người dùng và tệp payload đã mất", "catch a script/startup item pointing into a user folder and a missing payload path"); } }
+            public static string SideloadProcess { get { return T("nhận ra chương trình có chữ ký chạy cạnh payload", "recognise a signed program running next to payload"); } }
             public static string FakeUsb { get { return T("tạo được USB giả và shortcut thử", "create a fake USB drive and test shortcuts"); } }
             public static string Detected { get { return T("phát hiện đúng 3 mục độc hại", "detect exactly 3 malicious items"); } }
             public static string NoFalsePositive { get { return T("shortcut sạch không bị báo nhầm", "clean shortcut is not reported"); } }
