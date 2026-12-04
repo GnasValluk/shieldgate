@@ -238,8 +238,12 @@ namespace ShieldGate
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                     TextFormatFlags.SingleLine | TextFormatFlags.PathEllipsis);
                 if (!item.Fixable)
-                    Ui.TextLeft(g, S.Pc.Manual(S.Pc.Defender), Theme.Tiny, Theme.InkFaint,
+                {
+                    string why = item.ManualReason.Length > 0
+                        ? item.ManualReason : S.Pc.Defender;
+                    Ui.TextLeft(g, S.Pc.Manual(why), Theme.Tiny, Theme.InkFaint,
                         new Rectangle(x, r.Y + Ui.Px(56), Width - x - Ui.Px(8), Ui.Px(16)));
+                }
 
                 Ui.HLine(g, 0, Width, r.Bottom - 1, Theme.LineSoft);
             }
@@ -323,8 +327,9 @@ namespace ShieldGate
             Controls.Add(_fix);
 
             RefreshList();
-            if (Fixable().Count < _items.Count)
-                _notice.SetMessage(S.Pc.Manual(S.Pc.Defender), false);
+            int manual = _items.Count - Fixable().Count;
+            if (manual > 0)
+                _notice.SetMessage(S.Pc.ManualCount(manual), false);
         }
 
         private List<PcItem> Fixable()

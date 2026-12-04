@@ -36,7 +36,7 @@ namespace ShieldGate
             Policy.PauseAllowed = false;
 
             int passed = 0;
-            int total = 88;
+            int total = 92;
             string firstError = "";
 
             Action<string, bool> check = delegate(string what, bool ok)
@@ -2451,6 +2451,78 @@ namespace ShieldGate
                 catch { }
             }
             check(S.Selftest.BadUsbConfig, badUsbCfg);
+
+            // 66. Không quét vào chính vùng cách ly: tệp .sgq giữ nguyên kích
+            //     thước/hash của mẫu nên trước đây bị nhận lại và cách ly tiếp.
+            try
+            {
+                string realRoot = Paths.Root;
+                string fakeHome = Path.Combine(realRoot, "fakehome");
+                Paths.Configure(fakeHome);
+                Directory.CreateDirectory(Paths.QuarDir);
+                string inside = Path.Combine(Paths.QuarDir, "opera.exe.sgq");
+                File.WriteAllText(inside, "mau", new UTF8Encoding(false));
+                string outsideFile = Path.Combine(realRoot, "outside.txt");
+                File.WriteAllText(outsideFile, "x", new UTF8Encoding(false));
+
+                bool sawInside = false, sawOutside = false;
+                foreach (TreeItem t in Tree.Walk(realRoot, null, 5000, 6))
+                {
+                    if (string.Equals(t.Path, inside, StringComparison.OrdinalIgnoreCase))
+                        sawInside = true;
+                    if (string.Equals(t.Path, outsideFile, StringComparison.OrdinalIgnoreCase))
+                        sawOutside = true;
+                }
+                check(S.Selftest.OwnDataSkipped, !sawInside && sawOutside);
+                Paths.Configure(realRoot);
+            }
+            catch (Exception e)
+            {
+                check(S.Selftest.OwnDataSkipped, false);
+                Console.WriteLine("  " + e.Message);
+                try { Paths.Configure(root); } catch { }
+            }
+
+            // 67. Hàng rào cuối: kể cả khi đường dẫn lọt vào danh sách, không
+            //     cách ly tệp nằm trong vùng dữ liệu của chương trình.
+            try
+            {
+                Paths.EnsureDirs();
+                string ownBatch = Quarantine.NewBatch("selftest", "");
+                string own = Path.Combine(Paths.QuarDir, "own-test.dat");
+                File.WriteAllText(own, "x", new UTF8Encoding(false));
+                string error;
+                bool added = Quarantine.Add(own, Paths.Root, ownBatch, "test", out error);
+                check(S.Selftest.QuarantineOwnData,
+                      !added && error.Length > 0 && File.Exists(own));
+                try { File.Delete(own); } catch { }
+                try { Quarantine.RemoveBatch(ownBatch); } catch { }
+            }
+            catch (Exception e)
+            {
+                check(S.Selftest.QuarantineOwnData, false);
+                Console.WriteLine("  " + e.Message);
+            }
+
+            // 68. Ổ khoá ghi: đánh dấu làm tay; chỉ tạm mở khoá khi có mục trên ổ.
+            bool drivePlan = PcScan.DriveManual(true, true, true)
+                          && PcScan.DriveManual(false, false, false)
+                          && !PcScan.DriveManual(false, true, false)
+                          && !PcScan.DriveManual(false, false, true);
+            List<PcItem> driveItems = new List<PcItem>();
+            PcItem driveItem = new PcItem();
+            driveItem.Kind = PcKind.DriveFakeFolder;
+            driveItems.Add(driveItem);
+            List<PcItem> regItems = new List<PcItem>();
+            PcItem regItem = new PcItem();
+            regItem.Kind = PcKind.RunValue;
+            regItems.Add(regItem);
+            check(S.Selftest.DriveManualPlan,
+                  drivePlan && PcScan.NeedsWritePause(driveItems)
+                            && !PcScan.NeedsWritePause(regItems));
+
+            // 69. Mục chỉ gắn cờ phải hiện sẵn, không bị ẩn khỏi giao diện.
+            check(S.Selftest.FlaggedVisible, UsbScan.ShowFlaggedByDefault);
 
             try { Directory.Delete(root, true); }
             catch { }

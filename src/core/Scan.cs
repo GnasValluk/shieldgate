@@ -82,6 +82,11 @@ namespace ShieldGate
 
     internal static class UsbScan
     {
+        // Mục chỉ gắn cờ (macro Office, DLL nghi vấn) vẫn hiện trong danh sách
+        // kết quả, không chọn sẵn và không tự cách ly. Ẩn mặc định khiến người
+        // dùng tưởng máy sạch dù tệp có macro vẫn nằm trên ổ.
+        public const bool ShowFlaggedByDefault = true;
+
         private static readonly Regex ScriptCmdRe = new Regex(
             @"\.(vbs|vbe|js|jse|wsf|hta)\b", RegexOptions.IgnoreCase);
 
@@ -879,9 +884,15 @@ namespace ShieldGate
         public bool High;
         public string Arg1;
         public string Detail;
+        // Mục không sửa được vì lý do ngoài quyền của chương trình (ổ khoá ghi,
+        // cần quyền quản trị...). Vẫn hiển thị, nhưng không tính vào nút Sửa.
+        public string ManualReason = "";
         public Dictionary<string, object> Data = new Dictionary<string, object>();
 
-        public bool Fixable { get { return Kind != PcKind.Defender; } }
+        public bool Fixable
+        {
+            get { return Kind != PcKind.Defender && ManualReason.Length == 0; }
+        }
     }
 
     internal static class PcScan
@@ -894,6 +905,50 @@ namespace ShieldGate
             i.Arg1 = arg1;
             i.Detail = detail;
             return i;
+        }
+
+        // Ổ chỉ đọc thật (công tắc ghi/BitLocker/chính sách) thì không có cách
+        // sửa bằng phần mềm. Khoá ghi do ShieldGate bật thì PcScan.Fix tạm mở
+        // được, nên vẫn tính là sửa được.
+        internal static bool DriveManual(bool readOnly, bool canWrite, bool canPause)
+        {
+            if (readOnly) return true;
+            return !canWrite && !canPause;
+        }
+
+        internal static bool DriveWritableForFix(string root)
+        {
+            if (string.IsNullOrEmpty(root)) return false;
+            bool readOnly = Native.IsReadOnlyVolume(root);
+            bool canWrite = !readOnly && Native.CanWrite(root);
+            bool canPause = Policy.CanPauseWriteProtect;
+            return !DriveManual(readOnly, canWrite, canPause);
+        }
+
+        // Một mục trên ổ cần tạm mở khoá ghi trong lúc sửa.
+        internal static bool NeedsWritePause(IList<PcItem> items)
+        {
+            if (items == null) return false;
+            foreach (PcItem f in items)
+            {
+                if (f == null) continue;
+                switch (f.Kind)
+                {
+                    case PcKind.DriveShortcut:
+                    case PcKind.DriveExe:
+                    case PcKind.DriveFakeFolder:
+                    case PcKind.DriveHiddenFolder:
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static void MarkDriveManual(PcItem item, string root)
+        {
+            if (item == null || string.IsNullOrEmpty(root)) return;
+            if (DriveWritableForFix(root)) return;
+            item.ManualReason = S.Pc.DriveLocked;
         }
 
         public static List<PcItem> Detect(Action<string> stage, Func<bool> cancelled)
@@ -1599,6 +1654,7 @@ namespace ShieldGate
                                                it.Path + "  ->  " + string.Join("; ", it.Codes.ToArray()));
                                 i.Data["root"] = root;
                                 i.Data["folder"] = it.FolderName;
+                                MarkDriveManual(i, root);
                                 findings.Add(i);
                             }
                             else if (it.Kind == UsbKind.HiddenFolder)
@@ -1608,6 +1664,7 @@ namespace ShieldGate
                                                it.Path);
                                 i.Data["root"] = root;
                                 i.Data["folder"] = it.FolderName;
+                                MarkDriveManual(i, root);
                                 findings.Add(i);
                             }
                             else if (it.Kind == UsbKind.Shortcut && it.High)
@@ -1616,6 +1673,7 @@ namespace ShieldGate
                                                it.Path + "  ->  " + string.Join("; ", it.Codes.ToArray()));
                                 i.Data["path"] = it.Path;
                                 i.Data["root"] = root;
+                                MarkDriveManual(i, root);
                                 findings.Add(i);
                             }
                             else if (it.Kind == UsbKind.RootExe && it.High)
@@ -1624,6 +1682,7 @@ namespace ShieldGate
                                                it.Path + "  ->  " + string.Join("; ", it.Codes.ToArray()));
                                 i.Data["path"] = it.Path;
                                 i.Data["root"] = root;
+                                MarkDriveManual(i, root);
                                 findings.Add(i);
                             }
                         }
@@ -1980,116 +2039,126 @@ namespace ShieldGate
             for (int pass = 0; pass < 4; pass++)
                 foreach (PcItem f in items)
                     if (f.Fixable && FixPass(f.Kind) == pass) ordered.Add(f);
-            foreach (PcItem f in ordered)
+            // Ổ có thể đang bị chính ShieldGate khoá ghi: tạm mở đúng lúc sửa
+            // rồi bật lại trong finally, giống luồng quét USB.
+            bool paused = NeedsWritePause(ordered) && Policy.BeginCleanPause();
+            try
             {
-                if (cancelled != null && cancelled()) break;
-                bool ok = false;
-                string err = "";
-                try
+                foreach (PcItem f in ordered)
                 {
-                    RegistryHive hive = f.Data.ContainsKey("hive")
-                        ? (RegistryHive)f.Data["hive"] : RegistryHive.LocalMachine;
-                    switch (f.Kind)
+                    if (cancelled != null && cancelled()) break;
+                    bool ok = false;
+                    string err = "";
+                    try
                     {
-                        case PcKind.RunValue:
-                            // Không có bản sao khoá thì không xoá giá trị.
-                            if (!BackupReg(hive, Str(f, "path"), out err)) break;
-                            ok = Reg.DeleteValue(hive, Str(f, "path"), Str(f, "name"));
-                            break;
-                        case PcKind.WinlogonShell:
-                        case PcKind.WinlogonUserinit:
-                        case PcKind.AppInit:
-                            if (!BackupReg(hive, Str(f, "path"), out err)) break;
-                            ok = Reg.Write(hive, Str(f, "path"), Str(f, "name"), f.Data["value"],
-                                           f.Data.ContainsKey("kind")
-                                               ? (RegistryValueKind)f.Data["kind"] : RegistryValueKind.String);
-                            break;
-                        case PcKind.MountPoint:
-                            if (!BackupReg(hive, Str(f, "path"), out err)) break;
-                            ok = Reg.DeleteTree(hive, Str(f, "path"));
-                            break;
-                        case PcKind.StartupFile:
-                            ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch, "startup", out err);
-                            break;
-                        case PcKind.Task:
-                            ok = RemoveTask(Str(f, "path"), Str(f, "name"), out err);
-                            break;
-                        case PcKind.Service:
-                            ok = RemoveService(Str(f, "name"), out err);
-                            break;
-                        case PcKind.DroppedFile:
-                            ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch, "dropped", out err);
-                            break;
-                        case PcKind.DriveShortcut:
-                        case PcKind.DriveExe:
-                            // Ổ chỉ đọc: không thử từng tệp để khỏi ghi hàng loạt lỗi.
-                            if (!Native.CanWrite(Str(f, "root")))
-                                err = S.Err.DriveReadOnly(Str(f, "root"));
-                            else
-                                ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch, "drive", out err);
-                            break;
-                        case PcKind.DriveFakeFolder:
-                            string folder = Str(f, "folder");
-                            string droot = Str(f, "root");
-                            // Ổ chỉ đọc: đừng thử cách ly từng tệp (mỗi tệp sẽ là một lỗi
-                            // Windows 5 trong nhật ký). Báo một lần cho cả mục.
-                            if (!Native.CanWrite(droot))
-                            {
-                                err = S.Err.DriveReadOnly(droot);
-                                break;
-                            }
-                            int innerFail = 0;
-                            int innerKept = 0;
-                            UsbScan.QuarantineTree(System.IO.Path.Combine(droot, folder), droot, batch,
-                                                   ref innerFail, ref innerKept);
-                            if (innerKept == 0) UsbRestore.RemoveWrapper(droot, folder);
-                            ok = innerFail == 0;
-                            if (innerKept > 0) Log.Write(S.Log.FakeFolderKept(innerKept, droot), "INFO");
-                            if (innerFail > 0) err = S.Err.Unknown;
-                            break;
-                        case PcKind.DriveHiddenFolder:
-                            RestoreResult rr = UsbRestore.Restore(Str(f, "root"),
-                                new List<string> { Str(f, "folder") }, null);
-                            ok = rr.DirsLeft == 0;
-                            if (rr.NoWrite) err = S.Err.DriveReadOnly(Str(f, "root"));
-                            else if (!ok) err = S.Err.Unknown;
-                            break;
-                        case PcKind.WmiConsumer:
-                            ok = DeleteWmiConsumer(Str(f, "class"), Str(f, "name"));
-                            break;
-                        case PcKind.LnkAssoc:
-                            if (!BackupReg(hive, Str(f, "path"), out err)) break;
-                            ok = Reg.DeleteValue(hive, Str(f, "path"), Str(f, "name"));
-                            if (!ok) ok = Reg.DeleteTree(hive, Str(f, "path"));
-                            break;
-                        case PcKind.RegHealth:
-                            if (!BackupReg(hive, Str(f, "path"), out err)) break;
-                            if (f.Data.ContainsKey("delete") && Convert.ToBoolean(f.Data["delete"]))
+                        RegistryHive hive = f.Data.ContainsKey("hive")
+                            ? (RegistryHive)f.Data["hive"] : RegistryHive.LocalMachine;
+                        switch (f.Kind)
+                        {
+                            case PcKind.RunValue:
+                                // Không có bản sao khoá thì không xoá giá trị.
+                                if (!BackupReg(hive, Str(f, "path"), out err)) break;
                                 ok = Reg.DeleteValue(hive, Str(f, "path"), Str(f, "name"));
-                            else
-                                ok = Reg.Write(hive, Str(f, "path"), Str(f, "name"),
-                                               f.Data["value"],
+                                break;
+                            case PcKind.WinlogonShell:
+                            case PcKind.WinlogonUserinit:
+                            case PcKind.AppInit:
+                                if (!BackupReg(hive, Str(f, "path"), out err)) break;
+                                ok = Reg.Write(hive, Str(f, "path"), Str(f, "name"), f.Data["value"],
                                                f.Data.ContainsKey("kind")
-                                                   ? (RegistryValueKind)f.Data["kind"]
-                                                   : RegistryValueKind.String);
-                            break;
-                        case PcKind.Process:
-                        case PcKind.FakeProcess:
-                            ok = StopOne(f, out err);
-                            break;
+                                                   ? (RegistryValueKind)f.Data["kind"] : RegistryValueKind.String);
+                                break;
+                            case PcKind.MountPoint:
+                                if (!BackupReg(hive, Str(f, "path"), out err)) break;
+                                ok = Reg.DeleteTree(hive, Str(f, "path"));
+                                break;
+                            case PcKind.StartupFile:
+                                ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch, "startup", out err);
+                                break;
+                            case PcKind.Task:
+                                ok = RemoveTask(Str(f, "path"), Str(f, "name"), out err);
+                                break;
+                            case PcKind.Service:
+                                ok = RemoveService(Str(f, "name"), out err);
+                                break;
+                            case PcKind.DroppedFile:
+                                ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch, "dropped", out err);
+                                break;
+                            case PcKind.DriveShortcut:
+                            case PcKind.DriveExe:
+                                // Ổ chỉ đọc: không thử từng tệp để khỏi ghi hàng loạt lỗi.
+                                if (!Native.CanWrite(Str(f, "root")))
+                                    err = S.Err.DriveReadOnly(Str(f, "root"));
+                                else
+                                    ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch, "drive", out err);
+                                break;
+                            case PcKind.DriveFakeFolder:
+                                string folder = Str(f, "folder");
+                                string droot = Str(f, "root");
+                                // Ổ chỉ đọc: đừng thử cách ly từng tệp (mỗi tệp sẽ là một lỗi
+                                // Windows 5 trong nhật ký). Báo một lần cho cả mục.
+                                if (!Native.CanWrite(droot))
+                                {
+                                    err = S.Err.DriveReadOnly(droot);
+                                    break;
+                                }
+                                int innerFail = 0;
+                                int innerKept = 0;
+                                UsbScan.QuarantineTree(System.IO.Path.Combine(droot, folder), droot, batch,
+                                                       ref innerFail, ref innerKept);
+                                if (innerKept == 0) UsbRestore.RemoveWrapper(droot, folder);
+                                ok = innerFail == 0;
+                                if (innerKept > 0) Log.Write(S.Log.FakeFolderKept(innerKept, droot), "INFO");
+                                if (innerFail > 0) err = S.Err.Unknown;
+                                break;
+                            case PcKind.DriveHiddenFolder:
+                                RestoreResult rr = UsbRestore.Restore(Str(f, "root"),
+                                    new List<string> { Str(f, "folder") }, null);
+                                ok = rr.DirsLeft == 0;
+                                if (rr.NoWrite) err = S.Err.DriveReadOnly(Str(f, "root"));
+                                else if (!ok) err = S.Err.Unknown;
+                                break;
+                            case PcKind.WmiConsumer:
+                                ok = DeleteWmiConsumer(Str(f, "class"), Str(f, "name"));
+                                break;
+                            case PcKind.LnkAssoc:
+                                if (!BackupReg(hive, Str(f, "path"), out err)) break;
+                                ok = Reg.DeleteValue(hive, Str(f, "path"), Str(f, "name"));
+                                if (!ok) ok = Reg.DeleteTree(hive, Str(f, "path"));
+                                break;
+                            case PcKind.RegHealth:
+                                if (!BackupReg(hive, Str(f, "path"), out err)) break;
+                                if (f.Data.ContainsKey("delete") && Convert.ToBoolean(f.Data["delete"]))
+                                    ok = Reg.DeleteValue(hive, Str(f, "path"), Str(f, "name"));
+                                else
+                                    ok = Reg.Write(hive, Str(f, "path"), Str(f, "name"),
+                                                   f.Data["value"],
+                                                   f.Data.ContainsKey("kind")
+                                                       ? (RegistryValueKind)f.Data["kind"]
+                                                       : RegistryValueKind.String);
+                                break;
+                            case PcKind.Process:
+                            case PcKind.FakeProcess:
+                                ok = StopOne(f, out err);
+                                break;
+                        }
                     }
+                    catch (Exception e) { ok = false; err = e.Message; }
+
+                    // Tệp đã biến mất (bảo vệ nền vừa xử lý) không phải lỗi cần báo.
+                    if (!ok && err.Length == 0
+                        && (f.Kind == PcKind.StartupFile || f.Kind == PcKind.DroppedFile
+                            || f.Kind == PcKind.DriveShortcut || f.Kind == PcKind.DriveExe))
+                        ok = true;
+
+                    if (ok) { okCount++; Log.Write(S.Log.PcFixed(f.Kind.ToString(), f.Arg1), "WARN"); }
+                    else failCount++;
+                    if (done != null) done(f, ok, err);
                 }
-                catch (Exception e) { ok = false; err = e.Message; }
-
-                // Tệp đã biến mất (bảo vệ nền vừa xử lý) không phải lỗi cần báo.
-                if (!ok && err.Length == 0
-                    && (f.Kind == PcKind.StartupFile || f.Kind == PcKind.DroppedFile
-                        || f.Kind == PcKind.DriveShortcut || f.Kind == PcKind.DriveExe))
-                    ok = true;
-
-                if (ok) { okCount++; Log.Write(S.Log.PcFixed(f.Kind.ToString(), f.Arg1), "WARN"); }
-                else failCount++;
-                if (done != null) done(f, ok, err);
+            }
+            finally
+            {
+                if (paused) Policy.EndCleanPause();
             }
             try { Settings.SetPcFixEvent(okCount, failCount); }
             catch { }

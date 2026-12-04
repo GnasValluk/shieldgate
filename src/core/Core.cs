@@ -16,7 +16,7 @@ namespace ShieldGate
     internal static class AppInfo
     {
         public const string Name = "ShieldGate";
-        public const string Version = "3.3.1";
+        public const string Version = "3.3.2";
         // Địa chỉ công khai của kho mã nguồn; nút GitHub ở trang Giới thiệu dùng.
         public const string ProjectUrl = "https://github.com/GnasValluk/shieldgate";
         public const string TaskName = "ShieldGate USB Guard";
@@ -168,6 +168,46 @@ namespace ShieldGate
                 }
                 catch { }
             }
+        }
+
+        // Thư mục dữ liệu chứa mẫu sống trong quarantine. Không được quét chính nó:
+        // tệp .sgq giữ nguyên kích thước/hash của mẫu nên detector payload sẽ nhận
+        // lại và cách ly vào một lần mới, sinh .sgq.sgq... mãi không dừng.
+        public static bool IsUnderData(string path)
+        {
+            return IsUnder(path, Root);
+        }
+
+        public static bool IsUnderQuarantine(string path)
+        {
+            return IsUnder(path, QuarDir);
+        }
+
+        public static bool IsUnder(string path, string dir)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(dir)) return false;
+                string p = Normalize(path);
+                string d = Normalize(dir);
+                return p.Equals(d, StringComparison.OrdinalIgnoreCase)
+                    || p.StartsWith(d + "\\", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        private static string Normalize(string path)
+        {
+            string p = path ?? "";
+            // WinPath dùng tiền tố \\?\ cho đường dẫn dài; bỏ trước khi so sánh.
+            if (p.StartsWith(@"\\?\UNC\", StringComparison.Ordinal))
+                p = @"\\" + p.Substring(8);
+            else if (p.StartsWith(@"\\?\", StringComparison.Ordinal))
+                p = p.Substring(4);
+            p = p.Replace('/', '\\').TrimEnd('\\');
+            try { p = Path.GetFullPath(p).TrimEnd('\\'); }
+            catch { }
+            return p;
         }
 
         // Tep danh dau "thu muc nay do ShieldGate tao". Bo go cai dat chi xoa cay
@@ -582,6 +622,11 @@ namespace ShieldGate
             Stack<KeyValuePair<string, int>> stack = new Stack<KeyValuePair<string, int>>();
             stack.Push(new KeyValuePair<string, int>(root, 0));
             int count = 0;
+            // Nếu người dùng chủ động quét một thư mục nằm trong vùng dữ liệu thì
+            // vẫn cho quét (self-test và thao tác có chủ đích). Chỉ bỏ nhánh dữ
+            // liệu khi nó nằm dưới gốc quét, để quét ProgramData không lôi
+            // quarantine vào.
+            bool skipOwnData = !Paths.IsUnderData(root);
             while (stack.Count > 0)
             {
                 if ((DateTime.UtcNow - start).TotalSeconds > maxSeconds)
@@ -608,6 +653,7 @@ namespace ShieldGate
                     if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
                     bool isDir = (attrs & FileAttributes.Directory) != 0;
                     string full = WinPath.Join(cur.Key, name);
+                    if (skipOwnData && isDir && Paths.IsUnderData(full)) continue;
                     TreeItem item = new TreeItem();
                     item.Path = full;
                     item.Name = name;
@@ -668,6 +714,15 @@ namespace ShieldGate
         public static bool Add(string path, string root, string batch, string reason, out string error)
         {
             error = "";
+            // Không bao giờ cách ly chính kho cách ly. Đây là hàng rào cuối:
+            // kể cả khi một đường dẫn lọt vào danh sách chọn (pipe cũ, danh
+            // sách quét cũ) thì mẫu trong quarantine vẫn ở yên.
+            if (Paths.IsUnderQuarantine(path))
+            {
+                error = S.Err.OwnDataFolder;
+                Log.Write(S.Log.QuarantineOwnData(path), "WARN");
+                return false;
+            }
             string rel;
             try { rel = path.Substring(root.Length).TrimStart('\\'); }
             catch { rel = System.IO.Path.GetFileName(path); }

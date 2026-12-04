@@ -312,14 +312,12 @@ namespace ShieldGate
             RefreshAsync();
         }
 
-        // Chỉ đếm mục sửa được. Mục chỉ để tham khảo (Defender) không cần người dùng xử lý.
+        // Mọi mục tìm thấy đều cần người dùng biết, kể cả mục chỉ gắn cờ hoặc
+        // cần làm tay (ổ khoá ghi, Defender). Trước đây chỉ đếm mục sửa được nên
+        // kết quả chỉ có macro hoặc ổ chỉ đọc bị ẩn hoàn toàn khỏi giao diện.
         private static int Attention(IList<PcItem> items)
         {
-            int n = 0;
-            if (items != null)
-                foreach (PcItem item in items)
-                    if (item.Fixable) n++;
-            return n;
+            return items == null ? 0 : items.Count;
         }
 
         // ----------------------------------------------------------- làm mới nền

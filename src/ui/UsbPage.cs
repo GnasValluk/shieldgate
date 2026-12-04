@@ -430,8 +430,8 @@ namespace ShieldGate
             _apply.Enabled = n > 0 && !_applying && !ReadOnlyResult();
         }
 
-        // Muc chi gan co (macro, DLL nghi van) mac dinh an; chip chi hien khi
-        // co it nhat mot muc de nguoi dung chu dong mo ra xem.
+        // Muc chi gan co (macro, DLL nghi van) hien san cung ket qua; chip chi
+        // hien khi co it nhat mot muc va cho phep thu gon danh sach.
         private void UpdateFlagToggle()
         {
             int n = _list.FlaggedCount;

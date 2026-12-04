@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/license-MIT-1f5e3d?style=flat-square" alt="MIT license">
   <img src="https://img.shields.io/badge/platform-Windows%207%2B-0078d4?style=flat-square" alt="Windows 7 or later">
   <img src="https://img.shields.io/badge/.NET%20Framework-4.0-5b6472?style=flat-square" alt=".NET Framework 4.0">
-  <img src="https://img.shields.io/badge/download-694%20KB-5b6472?style=flat-square" alt="About 694 KB">
+  <img src="https://img.shields.io/badge/download-699%20KB-5b6472?style=flat-square" alt="About 699 KB">
 </p>
 
 <p align="center">
@@ -45,6 +45,27 @@ Vietnamese and English interface. See [PRIVACY.md](PRIVACY.md).
 |---|---|---|
 | <img src="docs/screenshots/protect.png" alt="Protection switches"> | <img src="docs/screenshots/devices.png" alt="Peripheral devices and event timeline"> | <img src="docs/screenshots/drive-repair.png" alt="Drive repair with icon toolbar"> |
 | One switch per policy, with a plain-language note on what it blocks | Inventory with VID/PID/serial, trust marks, event timeline | Diagnose, preview, back up, check the file system; icons name themselves on hover |
+
+## What is new in 3.3.2
+
+- **Quarantine no longer quarantines itself.** The payload scan walked
+  `C:\ProgramData` and went into ShieldGate's own quarantine. A stored sample
+  keeps the original size and hash, so it still matched the payload rule and was
+  copied into a new batch (`adback.dat.sgq.sgq…`) on every pass. The scan now
+  skips the program's data folder, and the quarantine layer refuses any path
+  inside the store as a last line of defence.
+- **Write-locked drives are visible instead of failing silently.** Items on a
+  genuinely read-only volume (write switch, BitLocker, policy) are listed as
+  needing a manual step with the reason, instead of being retried and failing
+  with "drive is read-only" on every run. When a drive item is fixed, ShieldGate
+  briefly lifts its own write lock and restores it afterwards, so its own
+  protection no longer blocks the repair.
+- **Flag-only findings are shown by default.** Files with Office macros or
+  suspicious DLLs are no longer hidden behind "Show flagged items"; they appear
+  in the list from the start, still unchecked and never quarantined
+  automatically. The toggle stays for anyone who wants a shorter list.
+- **Self-test** grew to 92 checks covering the quarantine guard, the write-lock
+  plan and the default visibility.
 
 ## What is new in 3.3.1
 

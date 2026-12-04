@@ -972,6 +972,19 @@ namespace ShieldGate
                          "Fixed " + fixedCount + " items. " + manual + " items need manual action.");
             }
             public static string Manual(string what) { return T("Cần làm tay: " + what, "Manual action: " + what); }
+            public static string ManualCount(int n)
+            {
+                return T(n + " mục cần làm tay; lý do ở từng dòng.",
+                         n + " items need a manual step; the reason is on each row.");
+            }
+            public static string DriveLocked
+            {
+                get
+                {
+                    return T("ổ đang khoá ghi (công tắc ghi, BitLocker hoặc chính sách). Bỏ khoá ghi rồi kiểm tra lại",
+                             "the drive is write-locked (write switch, BitLocker or policy). Remove the lock and check again");
+                }
+            }
             public static string Fixing { get { return T("Đang sửa các mục đã chọn…", "Fixing selected items…"); } }
 
             public static string RunValue(string name) { return T("Chương trình tự chạy khi đăng nhập: " + name, "Program that starts at sign-in: " + name); }
@@ -1042,6 +1055,11 @@ namespace ShieldGate
             {
                 return T("Đã cách ly: " + path + " | " + reason,
                          "Quarantined: " + path + " | " + reason);
+            }
+            public static string QuarantineOwnData(string path)
+            {
+                return T("Bỏ qua tệp trong vùng dữ liệu ShieldGate: " + path,
+                         "Skipped a file inside ShieldGate's data folder: " + path);
             }
             public static string QuarantineChanged(string path)
             {
@@ -1809,6 +1827,14 @@ namespace ShieldGate
                 return T("Ổ " + drive + " đang ở chế độ chỉ đọc hoặc không có quyền ghi. Bỏ khoá ghi rồi thử lại.",
                          "Drive " + drive + " is read-only or not writable. Remove the write lock and try again.");
             }
+            public static string OwnDataFolder
+            {
+                get
+                {
+                    return T("Từ chối cách ly: tệp nằm trong vùng dữ liệu/cách ly của ShieldGate.",
+                             "Refused to quarantine: the file is inside ShieldGate's data/quarantine folder.");
+                }
+            }
             public static string PipeUnavailable(string detail)
             {
                 return T("Không dùng được named pipe (" + detail + "). Bật bảo vệ nền và pipe.enabled rồi thử lại.",
@@ -2085,6 +2111,10 @@ namespace ShieldGate
             public static string FakeFolderDetected { get { return T("nhận ra cấu trúc virus: shortcut cmd + thư mục Docusment + payload", "recognise the virus structure: cmd shortcut + Docusment folder + payload"); } }
             public static string CommandVerdict { get { return T("bắt lệnh cmd bọc payload, không báo nhầm shortcut hợp lệ", "flag a cmd command wrapping a payload without false-positive shortcuts"); } }
             public static string PcFixWorks { get { return T("cách ly thư mục giả và shortcut khi sửa máy", "quarantine the fake folder and shortcut during machine fix"); } }
+            public static string OwnDataSkipped { get { return T("không quét vào vùng cách ly của ShieldGate", "do not walk into ShieldGate's quarantine folder"); } }
+            public static string QuarantineOwnData { get { return T("từ chối cách ly tệp nằm trong vùng dữ liệu của chính chương trình", "refuse to quarantine a file inside the program's own data folder"); } }
+            public static string DriveManualPlan { get { return T("ổ khoá ghi được đánh dấu làm tay; chỉ tạm mở khoá khi có mục trên ổ", "a write-locked drive is marked manual; the write lock is paused only when a drive item is fixed"); } }
+            public static string FlaggedVisible { get { return T("mục chỉ gắn cờ (macro) hiện sẵn trong danh sách", "flag-only items (macros) are visible by default"); } }
             public static string NewRuleShadowDoc { get { return T("bắt tài liệu ẩn cùng tên và tên shortcut giả ổ đĩa", "catch a hidden same-name document and a drive-named shortcut"); } }
             public static string NewRulePeData { get { return T("bắt payload PE đổi đuôi .dat và autorun shellexecute", "catch a PE payload renamed to .dat and an autorun shellexecute"); } }
             public static string NewRuleFakeRecycle { get { return T("bắt thư mục giả thùng rác có payload", "catch a fake Recycle Bin folder holding a payload"); } }

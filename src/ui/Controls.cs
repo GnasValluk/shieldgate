@@ -300,7 +300,9 @@ namespace ShieldGate
 
         public void SetItems(IList<UsbItem> items)
         {
-            _showFlagged = false;
+            // Hiện mục chỉ gắn cờ ngay từ đầu: người dùng phải thấy tệp có macro
+            // hoặc DLL nghi vấn, chỉ là không được chọn sẵn để cách ly.
+            _showFlagged = UsbScan.ShowFlaggedByDefault;
             _rows.Clear();
             if (items != null)
             {
