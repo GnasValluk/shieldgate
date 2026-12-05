@@ -46,6 +46,43 @@ Vietnamese and English interface. See [PRIVACY.md](PRIVACY.md).
 | <img src="docs/screenshots/protect.png" alt="Protection switches"> | <img src="docs/screenshots/devices.png" alt="Peripheral devices and event timeline"> | <img src="docs/screenshots/drive-repair.png" alt="Drive repair with icon toolbar"> |
 | One switch per policy, with a plain-language note on what it blocks | Inventory with VID/PID/serial, trust marks, event timeline | Diagnose, preview, back up, check the file system; icons name themselves on hover |
 
+## What is new in 3.3.4
+
+- **A company USB protection tool is no longer mistaken for the virus.** The
+  tool keeps `inf.bin`, `Mtext.bin`, `ATTT.ico` and an icon-only `AUTORUN.INF` at
+  every drive root; 3.3.3 read that set as the Docusment marker and offered to
+  quarantine it. The set is now recognised as a protection suite, but only while
+  its autorun has no `open`, `shellexecute`, `action` or `USEAUTOPLAY` line - a
+  real autorun is still flagged. The names live in `rules.json`
+  (`protectionFiles`), not in code.
+- **ShieldGate no longer removes its own startup tasks.** A machine scan treated
+  `\ShieldGate Tray` and `\ShieldGate USB Guard` as suspicious and Fix deleted
+  them. Paths inside the program's data folder and the running executable are
+  now skipped before scoring.
+- **Store apps and Program Files are left alone.** Teams starts from
+  `...\WindowsApps\...` and was removed from the Run key. The "unsigned exe in a
+  user folder" rule also matched `Program Files\...\Desktop\...` by accident.
+  Both cases are excluded; the remaining check only flags numeric names, files
+  next to a payload, or unsigned processes in Temp/ProgramData.
+- **Rules version 9** adds `protectionFiles`; an older `rules.json` is merged
+  with the new defaults.
+- **Self-test** grew to 100 checks, covering the protection suite, the program's
+  own paths and WindowsApps.
+
+## What is new in 3.3.3
+
+- **Write-locked drives are cleaned folder by folder.** A drive root protected
+  by USB vaccine software (or a write switch) no longer stops the whole repair:
+  each folder is tested for write access, writable folders are cleaned normally,
+  and a truly read-only folder gets the sample copied to quarantine with the
+  original left in place.
+- **The Docusment drive-root variant is recognised.** `inf.bin`, `Mtext.bin`,
+  `ATTT.ico` and an icon-only `AUTORUN.INF` at a drive root are reported, along
+  with the `Docusment` folder and its payload bundle.
+- **Resurrected payloads are called out.** A file quarantined in the last ten
+  minutes that appears again is marked, and the item is described as a
+  re-infection source instead of silently being quarantined over and over.
+
 ## What is new in 3.3.2
 
 - **Quarantine no longer quarantines itself.** The payload scan walked

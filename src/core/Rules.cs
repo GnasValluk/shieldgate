@@ -10,7 +10,7 @@ namespace ShieldGate
 {
     internal sealed class RulesData
     {
-        public const int CurrentVersion = 8;
+        public const int CurrentVersion = 9;
 
         public int Version = CurrentVersion;
         public int ScoreThreshold = 3;
@@ -67,6 +67,10 @@ namespace ShieldGate
         // Tep danh dau cua bien the Docusment o goc o (inf.bin, Mtext.bin, ATTT.ico).
         // Chung khong phai tep chay nen bo doc shortcut cu bo qua hoan toan.
         public readonly HashSet<string> RootMarkerNames =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Bo tep cua phan mem bao ve USB noi bo (USB-AT) o goc o. Co du bo nay
+        // thi RootMarkerNames la cua cong cu hop le, khong phai marker virus.
+        public readonly HashSet<string> ProtectionFiles =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Duoi tep ma mot muc khoi dong (Run/task/MountPoints) co the chay truc tiep.
         // Dung de bat cac muc chay .bat/.cmd tu thu muc nguoi dung hoac o roi.
@@ -411,6 +415,7 @@ namespace ShieldGate
                 MergeNames(data.FakeRecycleNames, Json.StringList(root, "fakeRecycleNames"));
                 MergeNames(data.RootDecoyExes, Json.StringList(root, "rootDecoyExes"));
                 MergeNames(data.RootMarkerNames, Json.StringList(root, "rootMarkerNames"));
+                MergeNames(data.ProtectionFiles, Json.StringList(root, "protectionFiles"));
                 MergeSet(data.PersistExts, Json.StringList(root, "persistExts"));
                 MergePatterns(data.DriveNamePatterns, Json.AsArray(Json.Get(root, "driveNamePatterns")));
                 MergePatterns(data.AutorunPatterns, Json.AsArray(Json.Get(root, "autorunPatterns")));
@@ -576,6 +581,9 @@ namespace ShieldGate
             // AUTORUN.INF va bo ba tep danh dau nay, khong co open/shellexecute.
             MergeNames(d.RootMarkerNames, new List<string>(
                 new string[] { "inf.bin", "Mtext.bin", "ATTT.ico" }));
+            // USB-AT (phan mem bao ve USB cua don vi) dat bo nay o goc moi o.
+            MergeNames(d.ProtectionFiles, new List<string>(
+                new string[] { "ATTT.ico", "inf.bin", "Mtext.bin" }));
             MergeSet(d.PersistExts, new List<string>(
                 new string[] { ".exe", ".scr", ".com", ".pif", ".bat", ".cmd", ".vbs",
                                ".vbe", ".js", ".jse", ".wsf", ".hta", ".ps1" }));
@@ -669,7 +677,7 @@ namespace ShieldGate
         // Tệp mẫu: người dùng có thể sửa trực tiếp. Giữ đồng bộ với Defaults().
         public const string DefaultJson =
 @"{
-  ""version"": 8,
+  ""version"": 9,
   ""scoreThreshold"": 3,
   ""limits"": { ""maxFiles"": 150000, ""maxSeconds"": 300 },
   ""behavior"": { ""lnkBurst"": 15, ""writeBurst"": 400, ""windowSeconds"": 10, ""alertSeconds"": 600 },
@@ -687,6 +695,7 @@ namespace ShieldGate
   ""fakeRecycleNames"": [""RECYCLER.BIN"", ""RECYCLE.BIN"", ""$RECYCLER.BIN""],
   ""rootDecoyExes"": [""usb.exe"", ""update.exe""],
   ""rootMarkerNames"": [""inf.bin"", ""Mtext.bin"", ""ATTT.ico""],
+  ""protectionFiles"": [""ATTT.ico"", ""inf.bin"", ""Mtext.bin""],
   ""persistExts"": [""exe"", ""scr"", ""com"", ""pif"", ""bat"", ""cmd"", ""vbs"", ""vbe"", ""js"", ""jse"", ""wsf"", ""hta"", ""ps1""],
   ""driveNamePatterns"": [[""^(removable disk|usb drive|usb disk|new volume)( \\([a-z]\\))?$"", ""drive-shortcut-name""], [""^copy of \\d+$"", ""drive-shortcut-name""], [""^.+ \\(\\d+([.,]\\d+)?\\s?(kb|mb|gb|tb|bytes?)\\)$"", ""drive-shortcut-name""], [""^\\d+([.,]\\d+)?\\s?(kb|mb|gb|tb)$"", ""drive-shortcut-name""]],
   ""autorunPatterns"": [[""(?im)^\\s*shellexecute\\s*="", ""autorun-hardened""], [""(?im)^\\s*shell\\\\(explore|autoplay|open)\\\\[^\\]\\r\\n]*command\\s*="", ""autorun-hardened""], [""(?im)^\\s*useautoplay\\s*=\\s*1\\b"", ""autorun-hardened""]],

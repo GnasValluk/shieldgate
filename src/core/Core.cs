@@ -16,7 +16,7 @@ namespace ShieldGate
     internal static class AppInfo
     {
         public const string Name = "ShieldGate";
-        public const string Version = "3.3.3";
+        public const string Version = "3.3.4";
         // Địa chỉ công khai của kho mã nguồn; nút GitHub ở trang Giới thiệu dùng.
         public const string ProjectUrl = "https://github.com/GnasValluk/shieldgate";
         public const string TaskName = "ShieldGate USB Guard";
@@ -181,6 +181,26 @@ namespace ShieldGate
         public static bool IsUnderQuarantine(string path)
         {
             return IsUnder(path, QuarDir);
+        }
+
+        // Tệp của chính ShieldGate: bản đang chạy và bản cài trong thư mục dữ
+        // liệu. Từ 3.3.3 các mục khởi động trong ProgramData bị coi là đáng ngờ,
+        // khiến chương trình xoá luôn hai tác vụ "\ShieldGate Tray"/"USB Guard"
+        // của mình. Không bao giờ đánh giá các đường dẫn này.
+        public static bool IsOwnPath(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path)) return false;
+                if (IsUnder(path, Root)) return true;
+                Assembly asm = Assembly.GetEntryAssembly();
+                if (asm == null) return false;
+                string self = asm.Location;
+                return !string.IsNullOrEmpty(self)
+                    && string.Equals(Normalize(path), Normalize(self),
+                                     StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
         }
 
         public static bool IsUnder(string path, string dir)

@@ -36,7 +36,7 @@ namespace ShieldGate
             Policy.PauseAllowed = false;
 
             int passed = 0;
-            int total = 98;
+            int total = 100;
             string firstError = "";
 
             Action<string, bool> check = delegate(string what, bool ok)
@@ -2601,7 +2601,9 @@ namespace ShieldGate
                 string drop = Path.Combine(Path.GetTempPath(), "shieldgate-selftest-drop", "1.bat");
                 string sys = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
                                           "System32", "notepad.exe");
-                string sibDir = Path.Combine(root, "sibling");
+                // Ngoài thư mục dữ liệu self-test: đường dẫn trong đó được coi
+                // là của chính ShieldGate và bị bỏ qua có chủ đích.
+                string sibDir = Path.Combine(Path.GetTempPath(), "shieldgate-selftest-sibling");
                 Directory.CreateDirectory(sibDir);
                 File.WriteAllText(Path.Combine(sibDir, "adback.dat"), "x", new UTF8Encoding(false));
                 File.WriteAllText(Path.Combine(sibDir, "opera.exe"), "x", new UTF8Encoding(false));
@@ -2621,7 +2623,7 @@ namespace ShieldGate
             {
                 string drop = Path.Combine(Path.GetTempPath(), "shieldgate-selftest-drop", "1.bat");
                 string gone = Path.Combine(Path.GetTempPath(), "shieldgate-selftest-drop", "gone", "1.exe");
-                string sib = Path.Combine(root, "sibling", "opera.exe");
+                string sib = Path.Combine(Path.GetTempPath(), "shieldgate-selftest-sibling", "opera.exe");
                 check(S.Selftest.NewPersistReason,
                       ShieldGate.Detect.ExeLocationReason("\"" + drop + "\"") == "script-in-drop-folder"
                       && ShieldGate.Detect.ExeLocationReason("\"" + gone + "\"") == "missing-payload-path"
@@ -2638,9 +2640,57 @@ namespace ShieldGate
                   Rules.Current.Weight("sideload-process") == 5
                   && Rules.Current.Weight("reinfected-payload") == 5
                   && Rules.Current.PersistExts.Contains(".bat")
-                  && Rules.Current.RootMarkerNames.Contains("inf.bin"));
+                  && Rules.Current.RootMarkerNames.Contains("inf.bin")
+                  && Rules.Current.ProtectionFiles.Contains("ATTT.ico")
+                  && RulesData.CurrentVersion == 9);
+
+            // 76. Bộ tệp của phần mềm bảo vệ USB ở gốc ổ không phải marker virus;
+            // autorun có open/shellexecute thì vẫn phải báo.
+            try
+            {
+                string protect = Path.Combine(root, "protection");
+                Directory.CreateDirectory(protect);
+                foreach (string n in new string[] { "inf.bin", "Mtext.bin", "ATTT.ico" })
+                    File.WriteAllText(Path.Combine(protect, n), "x", new UTF8Encoding(false));
+                string par = Path.Combine(protect, "AUTORUN.INF");
+                File.WriteAllText(par, "[autorun]\r\nicon=ATTT.ico\r\n", new UTF8Encoding(true));
+                bool cleanOk = UsbScan.IsProtectionSuite(protect, Rules.Current);
+                File.WriteAllText(par, "[autorun]\r\nopen=virus.exe\r\n", new UTF8Encoding(true));
+                bool openedOk = !UsbScan.IsProtectionSuite(protect, Rules.Current);
+                check(S.Selftest.ProtectionSuite, cleanOk && openedOk);
+            }
+            catch (Exception e)
+            {
+                check(S.Selftest.ProtectionSuite, false);
+                Console.WriteLine("  " + e.Message);
+            }
+
+            // 77. Không đánh giá tệp của chính ShieldGate; WindowsApps và Program
+            // Files không phải thư mục người dùng ghi được.
+            try
+            {
+                string own = Path.Combine(Paths.Root, "bin", "ShieldGate.exe");
+                string wins = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                                           "System32", "notepad.exe");
+                string store = @"C:\Users\Test\AppData\Local\Microsoft\WindowsApps\MSTeams_8wekyb3d8bbwe\ms-teams.exe";
+                string pf = @"C:\Program Files\Some App\Desktop\update.exe";
+                string desk = @"C:\Users\Test\Desktop\1.bat";
+                check(S.Selftest.OwnPathGuards,
+                      Paths.IsOwnPath(own)
+                      && !Paths.IsOwnPath(wins)
+                      && !ShieldGate.Detect.IsUserWritablePath(store)
+                      && !ShieldGate.Detect.IsUserWritablePath(pf)
+                      && ShieldGate.Detect.IsUserWritablePath(desk));
+            }
+            catch (Exception e)
+            {
+                check(S.Selftest.OwnPathGuards, false);
+                Console.WriteLine("  " + e.Message);
+            }
 
             try { Directory.Delete(root, true); }
+            catch { }
+            try { Directory.Delete(Path.Combine(Path.GetTempPath(), "shieldgate-selftest-sibling"), true); }
             catch { }
 
             if (passed == total)

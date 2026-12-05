@@ -207,6 +207,9 @@ namespace ShieldGate
             context.Rules = rules;
             context.Stats = stats;
             context.IsNtfs = Native.IsNtfsVolume(root);
+            // Bộ tệp của phần mềm bảo vệ USB nội bộ (USB-AT) nằm ở gốc ổ: không
+            // tính là marker virus. Kiểm tra một lần cho cả lượt quét.
+            bool protectionSuite = IsProtectionSuite(root, rules);
             List<string> nameless = UsbRestore.FindNameless(root);
             List<string> fakeDirs = UsbRestore.FindFakeDirs(root);
             List<TreeItem> rootExes = new List<TreeItem>();
@@ -271,7 +274,7 @@ namespace ShieldGate
                 else if (isAutorun)
                 {
                     List<string> why;
-                    if (ShieldGate.Detect.AutorunVerdict(f.Path, out why))
+                    if (!protectionSuite && ShieldGate.Detect.AutorunVerdict(f.Path, out why))
                     {
                         item = MakeItem(f, UsbKind.Autorun);
                         item.Codes.AddRange(why);
@@ -453,7 +456,9 @@ namespace ShieldGate
 
             // Tep danh dau o goc o (inf.bin, Mtext.bin, ATTT.ico): bien the Docusment
             // khong co open/shellexecute nen bo doc shortcut cu khong thay gi.
-            if (result.IsDriveRoot) AddRootMarkers(root, result, rules);
+            // Bộ ba này cũng chính là tệp của phần mềm bảo vệ USB-AT do đơn vị
+            // dùng; IsProtectionSuite loại trừ trường hợp đó trước khi báo.
+            if (result.IsDriveRoot && !protectionSuite) AddRootMarkers(root, result, rules);
 
             result.Files = seen;
             result.Truncated = stats.Truncated;
@@ -533,6 +538,35 @@ namespace ShieldGate
             }
             catch { }
             return markers;
+        }
+
+        // Bộ tệp ở gốc ổ của phần mềm bảo vệ USB nội bộ (USB-AT2.6): AUTORUN.INF
+        // chỉ đặt icon, kèm ATTT.ico/inf.bin/Mtext.bin. Đây không phải mã độc;
+        // chỉ coi là hợp lệ khi có đủ bộ tệp trong luật và autorun không có
+        // open/shellexecute/action/USEAUTOPLAY (các mục đó vẫn bị bắt riêng).
+        internal static bool IsProtectionSuite(string root, RulesData rules)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(root) || rules == null) return false;
+                if (rules.ProtectionFiles.Count == 0) return false;
+                foreach (string name in rules.ProtectionFiles)
+                {
+                    string p = System.IO.Path.Combine(root, name);
+                    if (!System.IO.File.Exists(p)) return false;
+                }
+                string autorun = System.IO.Path.Combine(root, "AUTORUN.INF");
+                if (System.IO.File.Exists(autorun))
+                {
+                    string text = ShieldGate.Detect.Snippet(autorun);
+                    if (Regex.IsMatch(text, @"(?im)^\s*(open|shellexecute|action)\s*="))
+                        return false;
+                    if (Regex.IsMatch(text, @"(?im)^\s*useautoplay\s*=\s*1\b"))
+                        return false;
+                }
+                return true;
+            }
+            catch { return false; }
         }
 
         private static void AddRootMarkers(string root, UsbScanResult result, RulesData rules)

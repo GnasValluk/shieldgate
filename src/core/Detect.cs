@@ -257,6 +257,11 @@ namespace ShieldGate
             {
                 string p = Environment.ExpandEnvironmentVariables((path ?? "").Trim().Trim('"', '\''));
                 if (p.Length < 4) return false;
+                string low = p.ToLowerInvariant();
+                // Ứng dụng Store và lối tắt thực thi (WindowsApps) do Windows quản
+                // lý: cài/gỡ qua Store, virus không thả dropper vào đây. Teams nằm
+                // trong AppData\Local\Microsoft\WindowsApps nên từng bị xoá nhầm.
+                if (low.IndexOf(@"\windowsapps\", StringComparison.Ordinal) >= 0) return false;
                 if (p.Length > 2 && p[1] == ':')
                 {
                     try
@@ -266,9 +271,12 @@ namespace ShieldGate
                     }
                     catch { }
                 }
-                string low = p.ToLowerInvariant();
+                // Chỉ xét đúng các thư mục người dùng ghi được. Trước đây mẫu
+                // "desktop|documents" khớp cả đường dẫn trong Program Files.
+                if (Regex.IsMatch(low, @"\\(appdata|temp|programdata)\\"))
+                    return true;
                 return Regex.IsMatch(low,
-                    @"\\(appdata|temp|programdata|users\\public|downloads|desktop|documents)\\");
+                    @"\\users\\(public|[^\\]+)\\(downloads|desktop|documents)\\|\\users\\public\\");
             }
             catch { return false; }
         }
@@ -299,6 +307,8 @@ namespace ShieldGate
             {
                 string exe = ExePathOf(cmd);
                 if (exe.Length < 4) return null;
+                // Tác vụ/mục khởi động của chính ShieldGate không phải virus.
+                if (Paths.IsOwnPath(exe)) return null;
                 string ext = Path.GetExtension(exe).ToLowerInvariant();
                 bool isExe = ext == ".exe" || ext == ".scr" || ext == ".com" || ext == ".pif";
                 // PersistExts có cả .exe; nhánh script chỉ dành cho đuôi không phải PE.
@@ -345,7 +355,10 @@ namespace ShieldGate
                 // Tệp chạy hợp lệ có chữ ký vẫn đáng ngờ nếu nằm cạnh payload:
                 // opera.exe + opera_elf.dll/adback.dat là mẫu sideloading.
                 if (HasPayloadSibling(dir)) return "payload-sibling";
-                if (IsUserWritablePath(exe) && !IsSigned(exe)) return "unsigned-exe-in-drop-folder";
+                // Chỉ "không ký + nằm trong AppData" là chưa đủ mạnh: rất nhiều
+                // ứng dụng hợp lệ (Teams, updater) như vậy. Trước đây mục này bị
+                // xếp High và bị xoá khỏi Run. Chỉ báo khi tên số, cạnh payload,
+                // hoặc quy trình đang chạy (ScanUserProcesses) mới xét tiếp.
             }
             catch { }
             return null;
@@ -362,6 +375,7 @@ namespace ShieldGate
             {
                 string exe = Environment.ExpandEnvironmentVariables((value ?? "").Trim().Trim('"', '\''));
                 if (exe.Length < 4) return null;
+                if (Paths.IsOwnPath(exe)) return null;
                 string leaf = Path.GetFileName(exe);
                 if (PayloadNames.Contains(leaf)) return "payload-file";
                 if (Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$")) return "odd-exe-name";
