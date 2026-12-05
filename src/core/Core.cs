@@ -16,7 +16,7 @@ namespace ShieldGate
     internal static class AppInfo
     {
         public const string Name = "ShieldGate";
-        public const string Version = "3.3.4";
+        public const string Version = "3.3.5";
         // Địa chỉ công khai của kho mã nguồn; nút GitHub ở trang Giới thiệu dùng.
         public const string ProjectUrl = "https://github.com/GnasValluk/shieldgate";
         public const string TaskName = "ShieldGate USB Guard";

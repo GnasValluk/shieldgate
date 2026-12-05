@@ -46,6 +46,29 @@ Vietnamese and English interface. See [PRIVACY.md](PRIVACY.md).
 | <img src="docs/screenshots/protect.png" alt="Protection switches"> | <img src="docs/screenshots/devices.png" alt="Peripheral devices and event timeline"> | <img src="docs/screenshots/drive-repair.png" alt="Drive repair with icon toolbar"> |
 | One switch per policy, with a plain-language note on what it blocks | Inventory with VID/PID/serial, trust marks, event timeline | Diagnose, preview, back up, check the file system; icons name themselves on hover |
 
+## What is new in 3.3.5
+
+- **The process that recreates the payload is stopped.** Drive cleaning used to
+  stop only `wscript`/`cscript`/`mshta`. The Docusment dropper (`1.exe`,
+  `opera.exe`) is a normal executable, so it kept running and wrote `adback.dat`
+  or the `Docusment` folder back seconds after the clean. Cleaning a drive now
+  stops every process whose image sits under that drive or folder; Windows
+  processes and ShieldGate itself are excluded.
+- **A running process whose file was already quarantined is caught.** Windows
+  keeps reporting the old image path after the file is moved, so the process
+  used to become invisible to the scan. If that path was quarantined in the last
+  ten minutes, it is reported as a sideload process and Fix stops it before
+  cleaning again.
+- **Files that reappear during Fix are handled in the same pass.** After a
+  payload is quarantined, the source folder is checked once more. If the file is
+  already back, processes in that folder are stopped and the file is quarantined
+  again instead of leaving a fresh copy behind.
+- **No mass process kill on shared folders or the system drive.** `%TEMP%`,
+  Downloads, Desktop, Documents and ProgramData are not swept
+  process-by-process; only the exact payload image is stopped there.
+- **Self-test** grew to 101 checks, adding the process-path boundary used by the
+  stopper.
+
 ## What is new in 3.3.4
 
 - **A company USB protection tool is no longer mistaken for the virus.** The

@@ -1114,6 +1114,11 @@ namespace ShieldGate
                 return T("Đã sao chép vào kho (chưa xoá được bản gốc): " + path + " | " + reason,
                          "Copied to quarantine (source not deleted): " + path + " | " + reason);
             }
+            public static string PcReinfected(string path)
+            {
+                return T("Tệp bị tạo lại ngay sau khi cách ly (đã dừng tiến trình nguồn và cách ly lại): " + path,
+                         "File recreated right after quarantine (source process stopped, quarantined again): " + path);
+            }
             public static string ReadOnlyCopied(int count, string root)
             {
                 return T(count + " tệp đã sao chép vào kho nhưng chưa xoá được trên " + root
@@ -2189,6 +2194,7 @@ namespace ShieldGate
             public static string WritablePaths { get { return T("phân biệt thư mục người dùng ghi được và thư mục hệ thống", "tell user-writable folders from system folders"); } }
             public static string ProtectionSuite { get { return T("không báo nhầm bộ tệp của phần mềm bảo vệ USB ở gốc ổ", "do not flag a USB protection suite's own files at a drive root"); } }
             public static string OwnPathGuards { get { return T("bỏ qua tệp của ShieldGate và ứng dụng Store trong mục khởi động", "skip ShieldGate's own files and Store apps in startup items"); } }
+            public static string ProcessUnderRoot { get { return T("dừng đúng tiến trình chạy từ ổ/thư mục đang dọn, không lẫn thư mục cùng tiền tố", "stop only processes running from the drive/folder being cleaned, not a same-prefix folder"); } }
             public static string NewPersistReason { get { return T("bắt script/mục khởi động trỏ vào thư mục người dùng và tệp payload đã mất", "catch a script/startup item pointing into a user folder and a missing payload path"); } }
             public static string SideloadProcess { get { return T("nhận ra chương trình có chữ ký chạy cạnh payload", "recognise a signed program running next to payload"); } }
             public static string FakeUsb { get { return T("tạo được USB giả và shortcut thử", "create a fake USB drive and test shortcuts"); } }

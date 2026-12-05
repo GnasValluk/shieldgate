@@ -36,7 +36,7 @@ namespace ShieldGate
             Policy.PauseAllowed = false;
 
             int passed = 0;
-            int total = 100;
+            int total = 101;
             string firstError = "";
 
             Action<string, bool> check = delegate(string what, bool ok)
@@ -2687,6 +2687,13 @@ namespace ShieldGate
                 check(S.Selftest.OwnPathGuards, false);
                 Console.WriteLine("  " + e.Message);
             }
+
+            // 78. Chỉ dừng tiến trình thuộc đúng thư mục/ổ đang dọn.
+            check(S.Selftest.ProcessUnderRoot,
+                  UsbScan.ProcessImageUnder(@"E:\DATA\1.exe", @"E:\DATA")
+                  && UsbScan.ProcessImageUnder(@"C:\Temp\a.exe", @"C:\Temp\")
+                  && !UsbScan.ProcessImageUnder(@"E:\DATA2\1.exe", @"E:\DATA")
+                  && !UsbScan.ProcessImageUnder(@"C:\Windows\notepad.exe", @"C:\Temp"));
 
             try { Directory.Delete(root, true); }
             catch { }

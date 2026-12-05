@@ -95,52 +95,107 @@ namespace ShieldGate
 
         // ------------------------------------------------------------ tiến trình
 
-        private static IEnumerable<ManagementObject> ScriptProcesses()
+        // Ảnh tiến trình nằm trong thư mục/ổ đang dọn. So sánh đã chuẩn hoá để
+        // E:\DATA không khớp E:\DATA2; dùng chung cho test và StopProcesses.
+        internal static bool ProcessImageUnder(string image, string root)
         {
-            ManagementObjectCollection col = null;
+            return !string.IsNullOrEmpty(image) && !string.IsNullOrEmpty(root)
+                && Paths.IsUnder(image, root);
+        }
+
+        // Dừng mọi tiến trình chạy từ ổ/thư mục sắp dọn, không chỉ wscript/mshta.
+        // Máy bệnh 3: 1.exe chạy từ thư mục giả trên E:\ ghi lại Docusment sau
+        // mỗi lần dọn; bộ lọc script cũ không thấy nó. Tiến trình trong Windows
+        // và chính ShieldGate được giữ nguyên.
+        public static int StopProcesses(string root)
+        {
+            return StopProcesses(root, false);
+        }
+
+        // Chỉ dừng tiến trình có ảnh đúng bằng tệp này (dùng cho tệp payload
+        // nằm ngay trong %TEMP%/ProgramData, nơi không được dừng cả thư mục).
+        public static int StopImage(string path)
+        {
+            return StopProcesses(path, true);
+        }
+
+        // Ổ rời hoặc lượt quét cả gốc ổ: dừng tiến trình trên cả ổ, vì dropper
+        // có thể nằm ngoài thư mục đang dọn nhưng vẫn ghi vào đó.
+        private static string StopRoot(UsbScanResult scan)
+        {
+            try
+            {
+                if (scan.IsDriveRoot) return System.IO.Path.GetPathRoot(scan.Root);
+                if (scan.Drive.Length > 0)
+                {
+                    string vol = System.IO.Path.GetPathRoot(scan.Root);
+                    if (new DriveInfo(vol).DriveType == DriveType.Removable) return vol;
+                }
+            }
+            catch { }
+            return scan.Root;
+        }
+
+        private static int StopProcesses(string root, bool exact)
+        {
+            int killed = 0;
+            if (string.IsNullOrEmpty(root) || root.TrimEnd('\\').Length < 3) return 0;
+            // Không bao giờ dừng hàng loạt tiến trình trên ổ hệ thống.
+            string volume = root.TrimEnd('\\');
+            string sysDrive = Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
+            if (volume.Length == 2 && volume[1] == ':'
+                && volume.Equals(sysDrive, StringComparison.OrdinalIgnoreCase)) return 0;
+            int self = Process.GetCurrentProcess().Id;
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string low = root.ToLowerInvariant();
             try
             {
                 ManagementScope scope = new ManagementScope(@"\\.\root\cimv2");
                 scope.Connect();
                 ManagementObjectSearcher s = new ManagementObjectSearcher(scope, new ObjectQuery(
-                    "SELECT ProcessId, Name, CommandLine, ExecutablePath FROM Win32_Process " +
-                    "WHERE Name='wscript.exe' OR Name='cscript.exe' OR Name='mshta.exe'"));
+                    "SELECT ProcessId, Name, ExecutablePath, CommandLine FROM Win32_Process"));
                 s.Options.Timeout = TimeSpan.FromSeconds(10);
-                col = s.Get();
-            }
-            catch { }
-
-            if (col == null) yield break;
-            foreach (ManagementBaseObject o in col)
-            {
-                ManagementObject mo = o as ManagementObject;
-                if (mo != null) yield return mo;
-            }
-        }
-
-        public static int StopProcesses(string root)
-        {
-            int killed = 0;
-            string low = root.ToLowerInvariant();
-            try
-            {
-                foreach (ManagementObject mo in ScriptProcesses())
+                foreach (ManagementBaseObject o in s.Get())
                 {
+                    ManagementObject mo = o as ManagementObject;
+                    if (mo == null) continue;
                     try
                     {
-                        string cmd = Convert.ToString(mo["CommandLine"]);
                         int pid = Convert.ToInt32(mo["ProcessId"]);
-                        if (!string.IsNullOrEmpty(cmd) && cmd.ToLowerInvariant().Contains(low)
-                            && ScriptCmdRe.IsMatch(cmd))
+                        if (pid == self) continue;
+                        string path = Convert.ToString(mo["ExecutablePath"]) ?? "";
+                        // Tiến trình hệ thống không bao giờ là nguồn trên ổ rời.
+                        if (path.Length > 0 && win.Length > 0
+                            && path.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        bool hit = false;
+                        if (path.Length > 0)
                         {
-                            try
+                            if (exact)
                             {
-                                using (Process p = Process.GetProcessById(pid)) p.Kill();
-                                killed++;
-                                Log.Write(S.Log.ProcessStopped(pid, root), "WARN");
+                                try
+                                {
+                                    hit = string.Equals(System.IO.Path.GetFullPath(path),
+                                        System.IO.Path.GetFullPath(root),
+                                        StringComparison.OrdinalIgnoreCase);
+                                }
+                                catch { }
                             }
-                            catch { }
+                            else hit = ProcessImageUnder(path, root);
                         }
+                        // Script host do cmd/wscript khởi chạy với đường dẫn ổ đang dọn.
+                        string cmd = Convert.ToString(mo["CommandLine"]) ?? "";
+                        if (!hit && cmd.Length > 0 && cmd.ToLowerInvariant().Contains(low)
+                            && ScriptCmdRe.IsMatch(cmd))
+                            hit = true;
+                        if (!hit) continue;
+                        try
+                        {
+                            using (Process p = Process.GetProcessById(pid)) p.Kill();
+                            killed++;
+                            Log.Write(S.Log.ProcessStopped(pid, root), "WARN");
+                        }
+                        catch { }
                     }
                     catch { }
                     finally { try { mo.Dispose(); } catch { } }
@@ -630,7 +685,7 @@ namespace ShieldGate
             // toàn bộ lượt; nơi nào thật sự chỉ đọc thì sao chép mẫu, giữ bản gốc.
             bool rootWritable = Native.CanWrite(scan.Root);
             if (!rootWritable) Log.Write(S.Log.DriveNotWritable(scan.Root), "WARN");
-            stopped = StopProcesses(scan.Root);
+            stopped = StopProcesses(StopRoot(scan));
             batch = Quarantine.NewBatch("usb_" + (scan.Drive.Length > 0 ? scan.Drive.Substring(0, 1) : "x"), "");
             int done = 0;
             int copied = 0;
@@ -846,7 +901,7 @@ namespace ShieldGate
             try
             {
                 // Dừng tiến trình đang chạy từ ổ để không bị khoá tệp khi chuyển.
-                StopProcesses(scan.Root);
+                StopProcesses(StopRoot(scan));
                 string batch = Quarantine.NewBatch(
                     "usb_" + (scan.Drive.Length > 0 ? scan.Drive.Substring(0, 1) : "x"), "");
                 int seen = 0;
@@ -1852,16 +1907,21 @@ namespace ShieldGate
                         bool unsigned = !ShieldGate.Detect.IsSigned(path);
                         bool temp = Regex.IsMatch(path.ToLowerInvariant(),
                             @"\\(temp|programdata)\\");
-                        // Chỉ báo khi có dấu hiệu mạnh: tên số, cạnh payload, hoặc
-                        // không chữ ký trong Temp/ProgramData. Ứng dụng portable có
-                        // chữ ký ở Downloads/Desktop không bị làm phiền.
-                        if (!numeric && !sibling && !(unsigned && temp)) continue;
+                        // Ảnh của tiến trình vừa bị cách ly mà tiến trình vẫn chạy:
+                        // chính nó đang giữ/ghi lại payload. Nhật ký máy bệnh 3:
+                        // opera.exe bị cách ly nhưng adback.dat trở lại sau 23 giây.
+                        bool ghost = Settings.PcReinfectCount(path, 10) > 0;
+                        // Chỉ báo khi có dấu hiệu mạnh: tên số, cạnh payload, ảnh đã
+                        // bị cách ly, hoặc không chữ ký trong Temp/ProgramData. Ứng
+                        // dụng portable có chữ ký ở Downloads/Desktop không bị làm phiền.
+                        if (!numeric && !sibling && !ghost && !(unsigned && temp)) continue;
 
-                        PcItem i = New(sibling ? PcKind.SideloadProcess : PcKind.FakeProcess,
+                        PcItem i = New((sibling || ghost) ? PcKind.SideloadProcess : PcKind.FakeProcess,
                             true, Convert.ToString(mo["Name"]),
                             path + "  [PID " + pid + "]  (chay tu thu muc nguoi dung"
                             + (sibling ? ", canh payload, sideload-process"
-                                       : (unsigned ? ", khong chu ky" : "")) + ")");
+                                       : (ghost ? ", anh da bi cach ly, tien trinh van chay"
+                                                : (unsigned ? ", khong chu ky" : ""))) + ")");
                         i.Data["pid"] = pid;
                         i.Data["path"] = path;
                         findings.Add(i);
@@ -2353,6 +2413,45 @@ namespace ShieldGate
             return false;
         }
 
+        // Thư mục dùng chung (Temp, Downloads, Desktop, ProgramData...): chỉ dừng
+        // đúng tiến trình payload, không dừng cả thư mục vì có thể có ứng dụng
+        // hợp lệ của người dùng đang chạy.
+        private static bool IsSharedDropRoot(string dir)
+        {
+            try
+            {
+                string d = (dir ?? "").TrimEnd('\\');
+                if (d.Length == 0) return true;
+                foreach (string x in ShieldGate.Detect.DropDirs())
+                {
+                    if (string.Equals((x ?? "").TrimEnd('\\'), d,
+                                      StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                foreach (string sub in new string[] { "Downloads", "Desktop", "Documents" })
+                {
+                    if (string.Equals(System.IO.Path.Combine(profile, sub), d,
+                                      StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                string winTemp = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp");
+                return string.Equals(winTemp, d, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return true; }
+        }
+
+        // Dừng nguồn đang chạy từ thư mục của tệp payload/tái sinh: ảnh trùng
+        // đúng tệp, và (nếu không phải thư mục dùng chung) mọi ảnh trong thư mục.
+        private static void StopSourceOf(PcItem f)
+        {
+            string p = Str(f, "path");
+            if (p.Length > 0) UsbScan.StopImage(p);
+            string dir = Str(f, "root");
+            if (dir.Length == 0 && p.Length > 0)
+                dir = System.IO.Path.GetDirectoryName(p) ?? "";
+            if (dir.Length > 0 && !IsSharedDropRoot(dir)) UsbScan.StopProcesses(dir);
+        }
+
         public static void Fix(IList<PcItem> items, Action<PcItem, bool, string> done, Func<bool> cancelled,
                                out int okCount, out int failCount)
         {
@@ -2419,10 +2518,14 @@ namespace ShieldGate
                                 ok = RemoveService(Str(f, "name"), out err);
                                 break;
                             case PcKind.DroppedFile:
+                                StopSourceOf(f);
                                 ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch, "dropped", out err);
                                 if (ok) quarantined.Add(Str(f, "path"));
                                 break;
                             case PcKind.ReinfectSource:
+                                // Tệp xuất hiện lại sau cách ly: dừng tiến trình trong
+                                // thư mục nguồn trước, nếu không nó ghi lại ngay.
+                                StopSourceOf(f);
                                 ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch,
                                                     "resurrected", out err);
                                 if (ok) quarantined.Add(Str(f, "path"));
@@ -2442,12 +2545,18 @@ namespace ShieldGate
                                 if (!Native.CanWrite(Str(f, "root")))
                                     err = S.Err.DriveReadOnly(Str(f, "root"));
                                 else
+                                {
+                                    // Tệp chạy trên ổ có thể đang chạy và giữ file.
+                                    UsbScan.StopImage(Str(f, "path"));
                                     ok = Quarantine.Add(Str(f, "path"), Str(f, "root"), batch, "drive", out err);
+                                }
                                 break;
                             case PcKind.DriveFakeFolder:
                                 string folder = Str(f, "folder");
                                 string droot = Str(f, "root");
                                 string folderPath = System.IO.Path.Combine(droot, folder);
+                                // Dropper trong thư mục giả (1.exe) phải dừng trước.
+                                UsbScan.StopProcesses(folderPath);
                                 // Gốc ổ khoá ghi (USB vaccine) nhưng thư mục con vẫn ghi
                                 // được: vẫn cách ly theo thư mục. Nơi thật sự chỉ đọc
                                 // thì sao chép mẫu vào kho, giữ bản gốc cho người dùng.
@@ -2517,6 +2626,24 @@ namespace ShieldGate
                     if (ok) { okCount++; Log.Write(S.Log.PcFixed(f.Kind.ToString(), f.Arg1), "WARN"); }
                     else failCount++;
                     if (done != null) done(f, ok, err);
+                }
+
+                // Tệp vừa cách ly đã được nguồn ghi lại ngay trong cùng lượt:
+                // dừng tiến trình trong thư mục nguồn rồi cách ly lại một lần.
+                // Không lặp vô hạn; lần quét sau vẫn báo nếu còn nguồn khác.
+                List<string> reborn = new List<string>();
+                foreach (string p in quarantined)
+                {
+                    try { if (File.Exists(p)) reborn.Add(p); } catch { }
+                }
+                foreach (string p in reborn)
+                {
+                    string dir = System.IO.Path.GetDirectoryName(p) ?? "";
+                    UsbScan.StopImage(p);
+                    if (dir.Length > 0 && !IsSharedDropRoot(dir)) UsbScan.StopProcesses(dir);
+                    string again;
+                    if (Quarantine.Add(p, dir, batch, "resurrected", out again))
+                        Log.Write(S.Log.PcReinfected(p), "WARN");
                 }
             }
             finally
