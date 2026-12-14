@@ -45,6 +45,17 @@ namespace ShieldGate
             @"(open|shellexecute|action)\s*=.*(\.exe|\.vbs|\.vbe|\.bat|\.cmd|\.com|\.pif|\.scr|\.lnk|wscript|cscript|mshta|cmd|powershell)",
             RegexOptions.IgnoreCase);
 
+        // Tên GUID (khoá DPAPI trong %APPDATA%\Microsoft\Protect, gói tải của
+        // Windows): máy sinh nhưng là tên hợp lệ, không phải tên virus.
+        private static readonly Regex GuidNameRe = new Regex(
+            @"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            RegexOptions.Compiled);
+
+        // Chuỗi chỉ gồm ký tự base64: tên tài liệu do công cụ sao lưu mã hoá,
+        // không phải tên tệp chạy.
+        private static readonly Regex Base64NameRe = new Regex(
+            @"^[A-Za-z0-9+/_\-]+={0,2}$", RegexOptions.Compiled);
+
         private static List<string> ScriptMarkers
         {
             get { return Rules.Current.ScriptMarkers; }
@@ -305,8 +316,12 @@ namespace ShieldGate
         // Tên tệp/tiến trình trông như chuỗi ngẫu nhiên do virus đặt cho bản sao
         // của nó. Máy khách 12/2026 để lại tiến trình con "bZBADQW@D[NB^]NEK>A^"
         // cạnh spoolsv.exe trong %APPDATA%; tên này không bị bộ lọc tên số hay
-        // tên hệ thống bắt được. Ứng dụng thật gần như không dùng tên nhiều ký
-        // tự lạ và gần như không có nguyên âm như vậy.
+        // tên hệ thống bắt được.
+        // Máy chú 12/2026 bị báo nhầm 1.613 mục vì hàm này coi mọi ký tự ngoài
+        // ASCII và mọi dấu {} ~ = là "ký tự lạ": tên tài liệu tiếng Việt có dấu
+        // ("NGHỊ QUYẾT THÁNG 7.2026.doc"), tệp tạm của Word (~WRS{GUID}.tmp),
+        // cache của Windows ({GUID}.2.ver0x....db), khoá DPAPI dạng GUID và tên
+        // base64 của công cụ sao lưu tài liệu đều bị coi là tên ngẫu nhiên.
         public static bool IsRandomName(string name)
         {
             try
@@ -319,9 +334,17 @@ namespace ShieldGate
                 int dot = leaf.LastIndexOf('.');
                 if (dot > 0) leaf = leaf.Substring(0, dot).Trim();
                 if (leaf.Length < 8 || leaf.Length > 80) return false;
-                int letters = 0, upper = 0, digits = 0, vowels = 0, symbols = 0;
+                // Tệp tạm/khoá của Office ("~WRS{...}.tmp", "~$Báo cáo.doc",
+                // ".~lock.…doc#") luôn bắt đầu bằng "~" hoặc "."; người dùng
+                // không đặt tên như vậy cho tệp chạy được.
+                if (leaf[0] == '~' || leaf[0] == '.') return false;
+                if (GuidNameRe.IsMatch(leaf)) return false;
+                int letters = 0, upper = 0, digits = 0, vowels = 0, symbols = 0, foreign = 0;
                 foreach (char c in leaf)
                 {
+                    // Chữ có dấu (tiếng Việt), emoji: tên do người đặt, không
+                    // phải tên máy sinh. Đếm riêng rồi bỏ qua cả tên.
+                    if (c > 127) { foreign++; continue; }
                     if (c >= 'a' && c <= 'z')
                     {
                         letters++;
@@ -337,10 +360,17 @@ namespace ShieldGate
                     }
                     else if (c >= '0' && c <= '9') digits++;
                     else if (c == ' ' || c == '-' || c == '_' || c == '.' || c == '('
-                             || c == ')' || c == '\'' || c == ',') { }
+                             || c == ')' || c == '\'' || c == ',' || c == '{' || c == '}'
+                             || c == '~' || c == '=' || c == '+' || c == '/' || c == '&'
+                             || c == '!' || c == '#') { }
                     else symbols++;
                 }
-                // Từ hai ký tự lạ trở lên (@ [ ] ^ > ~ ...) là quá bất thường với
+                if (foreign > 0) return false;
+                // Tài liệu được công cụ sao lưu đặt tên base64 (máy chú 12/2026:
+                // 1.116 tệp trong C:\Users\Public\Publics\<3>\<hex>\): chuỗi dài,
+                // chỉ gồm ký tự base64. Tên tệp chạy thật không dài như vậy.
+                if (leaf.Length >= 24 && Base64NameRe.IsMatch(leaf)) return false;
+                // Từ hai ký tự lạ trở lên (@ [ ] ^ > | ...) là quá bất thường với
                 // tên chương trình. Một ký tự (& trong "AT&T") thì bình thường.
                 if (symbols >= 2) return true;
                 if (letters < 10) return false;
@@ -380,6 +410,14 @@ namespace ShieldGate
             int dot = leaf.LastIndexOf('.');
             if (dot <= 0 || dot == leaf.Length - 1) return "";
             return leaf.Substring(dot).ToLowerInvariant();
+        }
+
+        // Tệp chạy được hoặc script (rules.persistExts). Tên ngẫu nhiên chỉ đáng
+        // ngờ với loại tệp này: bản sao tài liệu, cache Windows, lối tắt trong
+        // Recent không phải payload dù tên do máy đặt.
+        public static bool IsRunnableFile(string name)
+        {
+            return Rules.Current.PersistExts.Contains(Ext(name));
         }
 
         // So sánh đường dẫn khi một trong hai có thể chứa ký tự .NET từ chối.

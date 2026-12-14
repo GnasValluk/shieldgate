@@ -36,7 +36,7 @@ namespace ShieldGate
             Policy.PauseAllowed = false;
 
             int passed = 0;
-            int total = 105;
+            int total = 106;
             string firstError = "";
 
             Action<string, bool> check = delegate(string what, bool ok)
@@ -2784,6 +2784,27 @@ namespace ShieldGate
                   && !ShieldGate.Detect.SamePath(weird, weird + ".bak")
                   && ShieldGate.Detect.DirName(@"C:\a.exe") == @"C:\"
                   && ShieldGate.Detect.Leaf(@"C:\a\b.lnk") == "b.lnk");
+
+            // 82. Máy chú 12/2026: 1.613/1.615 mục bị báo nhầm vì tên tài liệu
+            //     tiếng Việt có dấu, tệp tạm Word, cache GUID và tên base64 của
+            //     công cụ sao lưu đều bị coi là tên ngẫu nhiên. Chỉ tệp chạy được
+            //     mới xét tên ngẫu nhiên.
+            check(S.Selftest.RandomNameData,
+                  !ShieldGate.Detect.IsRandomName("NGHỊ QUYẾT THÁNG 7.2026.doc")
+                  && !ShieldGate.Detect.IsRandomName(@"C:\Users\A\Desktop\bản kiểm điểm cá nhân.doc")
+                  && !ShieldGate.Detect.IsRandomName(
+                         @"~WRS{742DDAF1-8C68-48D9-9112-B4573367DB39}.tmp")
+                  && !ShieldGate.Detect.IsRandomName(
+                         @"{6AF0698E-D558-4F6E-9B3C-3716689AF493}.2.ver0x0000000000000001.db")
+                  && !ShieldGate.Detect.IsRandomName("bd556d61-8608-488d-960f-db1b480909cd")
+                  && !ShieldGate.Detect.IsRandomName(
+                         "TMOqIFRo4buLIFF1ecOqbl80IEJpw6puIGLhuqNuIHBow6JuIGPDtG5nLmRvYw==")
+                  && !ShieldGate.Detect.IsRandomName("~$Băng (DANH SÁCH ĐỀ NGHỊ).xlsx")
+                  && ShieldGate.Detect.IsRandomName("bZBADQW@D[NB^]NEK>A^")
+                  && !ShieldGate.Detect.IsRunnableFile("báo cáo tháng 8.docx")
+                  && !ShieldGate.Detect.IsRunnableFile("23d55a08[7-185520172805].icm")
+                  && ShieldGate.Detect.IsRunnableFile("qwrtpsdfgzxcvbn.exe")
+                  && ShieldGate.Detect.IsRunnableFile("1.bat"));
 
             try { Directory.Delete(root, true); }
             catch { }

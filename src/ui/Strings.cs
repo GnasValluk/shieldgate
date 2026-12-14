@@ -2349,6 +2349,14 @@ namespace ShieldGate
                              "recognise a virus's random name without flagging ordinary program names");
                 }
             }
+            public static string RandomNameData
+            {
+                get
+                {
+                    return T("không báo nhầm tên tài liệu có dấu, tệp tạm Office, cache GUID, tên base64; chỉ xét tệp chạy được",
+                             "no false positives on accented document names, Office temp files, GUID caches or base64 names; only runnable files");
+                }
+            }
             public static string ImpostorChild
             {
                 get

@@ -1519,7 +1519,12 @@ namespace ShieldGate
                         && Regex.IsMatch(t.Name, @"^\d{1,3}\.(exe|scr|com|pif)$",
                                          RegexOptions.IgnoreCase)
                         && !ShieldGate.Detect.IsSigned(t.Path);
+                    // Tên ngẫu nhiên chỉ xét tệp chạy được/script: máy chú 12/2026
+                    // có 1.613 mục "random-exe-name" nhưng toàn tài liệu .doc/.docx,
+                    // tệp tạm Word, cache .db/.icm và lối tắt Recent - không mục
+                    // nào là payload. Tên do máy đặt không đủ để cách ly dữ liệu.
                     bool random = !payload && !odd
+                        && ShieldGate.Detect.IsRunnableFile(t.Name)
                         && ShieldGate.Detect.IsRandomName(t.Name)
                         && !ShieldGate.Detect.IsSigned(t.Path);
                     if (!payload && !odd && !random) continue;

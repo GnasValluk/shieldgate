@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/license-MIT-1f5e3d?style=flat-square" alt="MIT license">
   <img src="https://img.shields.io/badge/platform-Windows%207%2B-0078d4?style=flat-square" alt="Windows 7 or later">
   <img src="https://img.shields.io/badge/.NET%20Framework-4.0-5b6472?style=flat-square" alt=".NET Framework 4.0">
-  <img src="https://img.shields.io/badge/download-735%20KB-5b6472?style=flat-square" alt="About 735 KB">
+  <img src="https://img.shields.io/badge/download-737%20KB-5b6472?style=flat-square" alt="About 737 KB">
 </p>
 
 <p align="center">
@@ -45,6 +45,27 @@ Vietnamese and English interface. See [PRIVACY.md](PRIVACY.md).
 |---|---|---|
 | <img src="docs/screenshots/protect.png" alt="Protection switches"> | <img src="docs/screenshots/devices.png" alt="Peripheral devices and event timeline"> | <img src="docs/screenshots/drive-repair.png" alt="Drive repair with icon toolbar"> |
 | One switch per policy, with a plain-language note on what it blocks | Inventory with VID/PID/serial, trust marks, event timeline | Diagnose, preview, back up, check the file system; icons name themselves on hover |
+
+## What is new in 3.3.8
+
+- **Accented file names are no longer "random".** The 3.3.7 run on the second
+  client PC reported 1,613 of 1,615 findings as `random-exe-name`, and almost all
+  of them were ordinary documents: `NGHỊ QUYẾT THÁNG 7.2026.doc`,
+  `bản kiểm điểm cá nhân.doc`, Word temp files (`~WRS{GUID}.tmp`), Windows cache
+  files (`{GUID}.2.ver0x....db`), DPAPI key names, shortcuts in `Recent` and
+  document copies stored under base64 names. The name check treated every
+  non-ASCII character and every `{} ~ =` as an "odd symbol", so any Vietnamese
+  name with two accented letters matched.
+- **Only runnable files are judged by their name.** A random-looking name is now
+  reported only for `.exe/.scr/.com/.pif` and scripts (`rules.persistExts`).
+  Copies of documents, cache files and `Recent` shortcuts are data, not payloads,
+  so they are left alone even when the name looks machine-made.
+- **Real random names are still caught.** `bZBADQW@D[NB^]NEK>A^` and
+  `qwrtpsdfgzxcvbn.exe` still match, `spoolsv.exe`, `GoogleUpdateSetup.exe`,
+  `opera.exe` and `AT&T.exe` still do not.
+- **Self-test** grew to 106 checks, replaying the client's false positives
+  (accented documents, Office temp files, GUID caches, base64 document names)
+  and checking the runnable-file gate.
 
 ## What is new in 3.3.7
 
