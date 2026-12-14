@@ -71,12 +71,14 @@ namespace ShieldGate
         {
             try
             {
-                FileInfo fi = new FileInfo(path);
-                if (fi.Length > 10 * 1024 * 1024) return false;
                 RulesData rules = Rules.Current;
-                if (rules.IsPayloadName(fi.Name)) return true;
-                foreach (long size in rules.PayloadSizes)
-                    if (fi.Length == size)
+                // Không dùng FileInfo: tên chứa ">" (mẫu bZBADQW...) làm nó ném
+                // ArgumentException nên tệp payload kiểu đó bị bỏ qua.
+                long size = WinPath.Size(WinPath.Ext(path));
+                if (size < 0 || size > 10 * 1024 * 1024) return false;
+                if (rules.IsPayloadName(Leaf(path))) return true;
+                foreach (long want in rules.PayloadSizes)
+                    if (size == want)
                     {
                         string hash = Native.Sha256(path);
                         if (hash.Length > 0 && rules.IsPayloadHash(hash)) return true;
@@ -281,6 +283,132 @@ namespace ShieldGate
             catch { return false; }
         }
 
+        // Đường dẫn nằm trong thư mục tạm của Windows/hồ sơ người dùng. Shortcut
+        // trỏ thẳng vào %TEMP%\1.exe (không qua cmd) là mẫu mới gặp trên máy khách
+        // tháng 12/2026; tệp có thể đã bị xoá nên phải nhận diện cả khi thiếu đích.
+        public static bool IsTempPath(string path)
+        {
+            try
+            {
+                string p = Environment.ExpandEnvironmentVariables((path ?? "").Trim().Trim('"', '\''));
+                if (p.Length < 4) return false;
+                string tmp = Path.GetTempPath().TrimEnd('\\');
+                if (tmp.Length > 2 && IsUnder(p, tmp)) return true;
+                string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+                if (win.Length > 0 && IsUnder(p, Path.Combine(win, "Temp"))) return true;
+                // Shortcut do máy khác ghi: tên hồ sơ không trùng máy hiện tại.
+                return Regex.IsMatch(p, @"(?i)\\appdata\\local\\temp\\|\\windows\\temp\\");
+            }
+            catch { return false; }
+        }
+
+        // Tên tệp/tiến trình trông như chuỗi ngẫu nhiên do virus đặt cho bản sao
+        // của nó. Máy khách 12/2026 để lại tiến trình con "bZBADQW@D[NB^]NEK>A^"
+        // cạnh spoolsv.exe trong %APPDATA%; tên này không bị bộ lọc tên số hay
+        // tên hệ thống bắt được. Ứng dụng thật gần như không dùng tên nhiều ký
+        // tự lạ và gần như không có nguyên âm như vậy.
+        public static bool IsRandomName(string name)
+        {
+            try
+            {
+                // Không dùng Path.GetFileName*: tên mẫu có ký tự ">" và "?" nên
+                // các hàm đó ném ArgumentException trên .NET Framework 4.0.
+                string leaf = (name ?? "").Trim();
+                int slash = leaf.LastIndexOfAny(new char[] { '\\', '/' });
+                if (slash >= 0) leaf = leaf.Substring(slash + 1);
+                int dot = leaf.LastIndexOf('.');
+                if (dot > 0) leaf = leaf.Substring(0, dot).Trim();
+                if (leaf.Length < 8 || leaf.Length > 80) return false;
+                int letters = 0, upper = 0, digits = 0, vowels = 0, symbols = 0;
+                foreach (char c in leaf)
+                {
+                    if (c >= 'a' && c <= 'z')
+                    {
+                        letters++;
+                        if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y')
+                            vowels++;
+                    }
+                    else if (c >= 'A' && c <= 'Z')
+                    {
+                        letters++;
+                        upper++;
+                        if (c == 'A' || c == 'E' || c == 'I' || c == 'O' || c == 'U' || c == 'Y')
+                            vowels++;
+                    }
+                    else if (c >= '0' && c <= '9') digits++;
+                    else if (c == ' ' || c == '-' || c == '_' || c == '.' || c == '('
+                             || c == ')' || c == '\'' || c == ',') { }
+                    else symbols++;
+                }
+                // Từ hai ký tự lạ trở lên (@ [ ] ^ > ~ ...) là quá bất thường với
+                // tên chương trình. Một ký tự (& trong "AT&T") thì bình thường.
+                if (symbols >= 2) return true;
+                if (letters < 10) return false;
+                // Không có (hoặc gần như không có) nguyên âm + chữ hoa/số rải rác:
+                // "qwrtpsdfg", "aB3xK9mQ2pL". Từ tiếng Anh/Việt thật không như vậy.
+                bool noVowels = vowels * 100 <= letters * 12;
+                return noVowels && (upper >= 2 || digits >= 1 || letters >= 14);
+            }
+            catch { return false; }
+        }
+
+        // Tên tệp cuối, chịu được ký tự NTFS mà .NET coi là không hợp lệ
+        // (">", "|"): Path.GetFileName ném ArgumentException đúng với loại tên
+        // mẫu virus dùng (bZBADQW@D[NB^]NEK>A^), khiến cả tệp lẫn tiến trình bị
+        // bỏ qua trong im lặng. Mọi chỗ đọc đường dẫn từ đĩa/WMI phải dùng hàm này.
+        public static string Leaf(string path)
+        {
+            string p = (path ?? "").Trim().Trim('"');
+            int i = p.LastIndexOfAny(new char[] { '\\', '/' });
+            return i >= 0 ? p.Substring(i + 1) : p;
+        }
+
+        // Thư mục cha, cùng lý do trên (Path.GetDirectoryName cũng ném lỗi).
+        public static string DirName(string path)
+        {
+            string p = (path ?? "").Trim().Trim('"');
+            int i = p.LastIndexOfAny(new char[] { '\\', '/' });
+            if (i < 0) return "";
+            if (i == 2 && p.Length > 2 && p[1] == ':') return p.Substring(0, 3);
+            return p.Substring(0, i);
+        }
+
+        // Đuôi tệp (kể cả dấu chấm, chữ thường); rỗng khi không có.
+        public static string Ext(string path)
+        {
+            string leaf = Leaf(path);
+            int dot = leaf.LastIndexOf('.');
+            if (dot <= 0 || dot == leaf.Length - 1) return "";
+            return leaf.Substring(dot).ToLowerInvariant();
+        }
+
+        // So sánh đường dẫn khi một trong hai có thể chứa ký tự .NET từ chối.
+        public static bool SamePath(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            try
+            {
+                return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b),
+                                     StringComparison.OrdinalIgnoreCase);
+            }
+            catch { }
+            return string.Equals(NormPath(a), NormPath(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string NormPath(string p)
+        {
+            return (p ?? "").Trim().Trim('"').Replace('/', '\\').TrimEnd('\\');
+        }
+
+        // Đường dẫn tuyệt đối, không dùng Path.IsPathRooted (ném lỗi với ">").
+        public static bool IsRooted(string path)
+        {
+            string p = (path ?? "").Trim().Trim('"');
+            if (p.Length < 3) return false;
+            if (p[1] == ':' && (p[2] == '\\' || p[2] == '/')) return true;
+            return p[0] == '\\' || p[0] == '/';
+        }
+
         // Thư mục chứa tệp payload hoặc DLL sideload đã biết. opera.exe có chữ ký
         // chạy cạnh adback.dat/opera_elf.dll là dấu hiệu mạnh của bản Docusment.
         public static bool HasPayloadSibling(string dir)
@@ -309,13 +437,14 @@ namespace ShieldGate
                 if (exe.Length < 4) return null;
                 // Tác vụ/mục khởi động của chính ShieldGate không phải virus.
                 if (Paths.IsOwnPath(exe)) return null;
-                string ext = Path.GetExtension(exe).ToLowerInvariant();
+                string ext = Ext(exe);
                 bool isExe = ext == ".exe" || ext == ".scr" || ext == ".com" || ext == ".pif";
                 // PersistExts có cả .exe; nhánh script chỉ dành cho đuôi không phải PE.
                 bool isScript = Rules.Current.PersistExts.Contains(ext) && !isExe;
                 if (!isExe && !isScript) return null;
-                string leaf = Path.GetFileName(exe);
-                bool numeric = Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$");
+                string leaf = Leaf(exe);
+                bool numeric = Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$",
+                                             RegexOptions.IgnoreCase);
                 string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
                 bool inWin = win.Length > 0 && exe.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase);
                 if (SystemNames.Contains(leaf) && !inWin) return "fake-system-name";
@@ -340,17 +469,23 @@ namespace ShieldGate
 
                 if (removable) return "run-from-removable";
 
-                string dir = (Path.GetDirectoryName(exe) ?? "").TrimEnd('\\');
+                string dir = DirName(exe).TrimEnd('\\');
                 if (!File.Exists(exe))
                 {
                     // Mục khởi động trỏ vào tệp đã bị cách ly. Chỉ báo khi đường
                     // dẫn còn mang dấu hiệu payload/script, tránh báo nhầm ứng
                     // dụng đã gỡ (Update.exe trong AppData chẳng hạn).
                     if (PayloadNames.Contains(leaf) || numeric
-                        || (isScript && IsUserWritablePath(exe)))
+                        || (IsUserWritablePath(exe) && (isScript || IsRandomName(leaf))))
                         return "missing-payload-path";
                     return null;
                 }
+                // Tên ngẫu nhiên chưa ký trong vùng người dùng ghi được: mục khởi
+                // động sẽ bật lại bản sao vừa bị cách ly và Windows báo "System
+                // Error. Code: 2" mỗi lần đăng nhập.
+                if (!numeric && IsRandomName(leaf) && !IsSigned(exe)
+                    && IsUserWritablePath(exe))
+                    return "random-exe-name";
                 if (numeric) return "odd-exe-name";
                 // Tệp chạy hợp lệ có chữ ký vẫn đáng ngờ nếu nằm cạnh payload:
                 // opera.exe + opera_elf.dll/adback.dat là mẫu sideloading.
@@ -376,14 +511,15 @@ namespace ShieldGate
                 string exe = Environment.ExpandEnvironmentVariables((value ?? "").Trim().Trim('"', '\''));
                 if (exe.Length < 4) return null;
                 if (Paths.IsOwnPath(exe)) return null;
-                string leaf = Path.GetFileName(exe);
+                string leaf = Leaf(exe);
                 if (PayloadNames.Contains(leaf)) return "payload-file";
-                if (Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$")) return "odd-exe-name";
-                string ext = Path.GetExtension(exe).ToLowerInvariant();
+                if (Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$",
+                                  RegexOptions.IgnoreCase)) return "odd-exe-name";
+                string ext = Ext(exe);
                 bool isScript = Rules.Current.PersistExts.Contains(ext)
                                 && ext != ".exe" && ext != ".scr" && ext != ".com" && ext != ".pif";
 
-                if (!Path.IsPathRooted(exe))
+                if (!IsRooted(exe))
                 {
                     if (exe.IndexOf('\\') < 0 && exe.IndexOf('/') < 0) return null;
                     return "relative-exe-arg";
@@ -396,7 +532,8 @@ namespace ShieldGate
                 {
                     // Muc khoi dong/task tro vao dropper da bi cach ly (1.bat/1.exe
                     // trong %TEMP% hoac tren USB). Day la nguon lay tai sinh.
-                    if (IsUserWritablePath(exe) && (isScript || PayloadNames.Contains(leaf)))
+                    if (IsUserWritablePath(exe)
+                        && (isScript || PayloadNames.Contains(leaf) || IsRandomName(leaf)))
                         return "missing-payload-path";
                     return null;
                 }
@@ -405,6 +542,8 @@ namespace ShieldGate
                     return IsUserWritablePath(exe) ? "script-in-drop-folder" : null;
 
                 if (IsPayloadFile(exe)) return "payload-file";
+                if (IsRandomName(leaf) && !IsSigned(exe) && IsUserWritablePath(exe))
+                    return "random-exe-name";
                 if (exe.Length > 2 && exe[1] == ':')
                 {
                     try
@@ -415,7 +554,7 @@ namespace ShieldGate
                     catch { }
                 }
 
-                string dir = Path.GetDirectoryName(exe);
+                string dir = DirName(exe);
                 if (string.IsNullOrEmpty(dir)) return null;
                 try
                 {
@@ -423,7 +562,7 @@ namespace ShieldGate
                         return "exe-in-hidden-folder";
                 }
                 catch { }
-                FolderCheck fc = CheckFolder(dir, Path.GetFileName(dir));
+                FolderCheck fc = CheckFolder(dir, Leaf(dir));
                 if (fc != null && fc.Strong) return "exe-in-fake-folder";
 
                 foreach (string d in DropDirs())
@@ -518,10 +657,161 @@ namespace ShieldGate
                 if ((flags & 0x10) != 0) info.WorkDir = ReadCounted(d, ref pos, uni);
                 if ((flags & 0x20) != 0) info.Args = ReadCounted(d, ref pos, uni);
                 if ((flags & 0x40) != 0) info.Icon = ReadCounted(d, ref pos, uni);
+                // Virus tao shortcut toi tep da bi xoa: Windows/WScript khong ghi
+                // LinkInfo, duong dan chi con trong LinkTargetIDList hoac
+                // EnvironmentVariableDataBlock. Doc them de khong bo sot.
+                if (target.Length == 0) target = TargetFromExtraData(d, pos);
+                if (target.Length == 0) target = TargetFromIdList(d);
                 info.Target = target;
                 return info;
             }
             catch { return null; }
+        }
+
+        // LinkTargetIDList: danh sach shell item, moi item co kich thuoc rieng.
+        // Voi duong dan tep thi item volume (0x2F) chua "C:\" va cac item
+        // thu muc/tep (0x31/0x32/0x30) chua ten. Ten Unicode dai nam trong
+        // khoi mo rong cua item, khong phai luc nao cung sat cuoi item.
+        private static string TargetFromIdList(byte[] d)
+        {
+            try
+            {
+                uint flags = BitConverter.ToUInt32(d, 0x14);
+                if ((flags & 0x01) == 0) return "";
+                int start = 0x4C;
+                if (start + 2 > d.Length) return "";
+                int listSize = BitConverter.ToUInt16(d, start);
+                int end = start + 2 + listSize;
+                if (end > d.Length || end <= start + 2) return "";
+                StringBuilder path = new StringBuilder();
+                int p = start + 2;
+                int guard = 0;
+                while (p + 3 <= end && guard++ < 128)
+                {
+                    int size = BitConverter.ToUInt16(d, p);
+                    if (size < 4) break;
+                    int next = p + size;
+                    if (next > end) break;
+                    byte type = d[p + 2];
+                    if (type == 0x2F)
+                    {
+                        // Item volume: chuoi ANSI "C:\" ngay sau type.
+                        string vol = AnsiRaw(d, p + 3, next);
+                        if (vol.Length >= 2 && vol[1] == ':')
+                        {
+                            path.Length = 0;
+                            path.Append(vol);
+                        }
+                    }
+                    else if (type == 0x30 || type == 0x31 || type == 0x32)
+                    {
+                        // Ten ANSI nam sau 1+4+4+2 byte metadata cua item
+                        // (unknown, kich thuoc, thoi gian, thuoc tinh).
+                        string name = AnsiZ(d, p + 14, next);
+                        // Ten co dau tieng Viet bi CP1252 doi thanh '?', khi do
+                        // dung ten Unicode dai trong khoi mo rong thay the.
+                        if (name.Length == 0 || name.IndexOf('?') >= 0)
+                        {
+                            string uni = ItemName(d, p + 3, next);
+                            if (uni.Length > 0) name = uni;
+                        }
+                        if (name.Length > 0)
+                        {
+                            if (path.Length > 0 && path[path.Length - 1] != '\\') path.Append('\\');
+                            path.Append(name);
+                        }
+                    }
+                    p = next;
+                }
+                string result = path.ToString();
+                return result.Length > 2 && result[1] == ':' ? result : "";
+            }
+            catch { return ""; }
+        }
+
+        private static string AnsiRaw(byte[] d, int start, int end)
+        {
+            if (start < 0 || start >= end || end > d.Length) return "";
+            int z = start;
+            while (z < end && d[z] != 0) z++;
+            if (z <= start) return "";
+            return Cp1252().GetString(d, start, z - start).Trim();
+        }
+
+        private static string AnsiZ(byte[] d, int start, int end)
+        {
+            if (start < 0 || start >= end || end > d.Length) return "";
+            int z = start;
+            while (z < end && d[z] != 0) z++;
+            if (z <= start) return "";
+            string s = Cp1252().GetString(d, start, z - start).Trim();
+            if (s.IndexOf('\\') >= 0 || s.IndexOf('/') >= 0 || s.IndexOf(':') >= 0) return "";
+            return s;
+        }
+
+        // Ten Unicode cua item: chon chuoi UTF-16 hop le dai nhat, co ket thuc
+        // NUL. Byte cua khoi mo rong khong duoc tinh vi bi loai theo ky tu.
+        private static string ItemName(byte[] d, int start, int end)
+        {
+            string best = "";
+            for (int i = start; i + 1 < end; i++)
+            {
+                int q = i;
+                StringBuilder sb = new StringBuilder();
+                while (q + 1 < end)
+                {
+                    char c = (char)(d[q] | (d[q + 1] << 8));
+                    if (!IsNameChar(c)) break;
+                    sb.Append(c);
+                    q += 2;
+                }
+                if (sb.Length > best.Length && q + 1 < end && d[q] == 0 && d[q + 1] == 0)
+                {
+                    best = sb.ToString();
+                    i = q;
+                }
+            }
+            if (best.Length == 0 || best.Length > 255) return "";
+            if (best.IndexOf('\\') >= 0 || best.IndexOf('/') >= 0 || best.IndexOf(':') >= 0) return "";
+            return best.Trim();
+        }
+
+        private static bool IsNameChar(char c)
+        {
+            if (c < 0x20 || c == 0x7F || char.IsControl(c) || char.IsSurrogate(c)) return false;
+            // Byte cua khoi mo rong tao ra chu CJK/private-use gia; ten tep
+            // thuc te (Latin, Viet, ...) nam duoi 0x3000.
+            if (c > 0x2FFF) return false;
+            if (c >= 0xE000 && c <= 0xF8FF) return false;
+            return true;
+        }
+
+        // EnvironmentVariableDataBlock (0xA0000001): 260 byte ANSI + 520 byte
+        // UTF-16, dung khi shortcut tro vao %TEMP%/%USERPROFILE%.
+        private static string TargetFromExtraData(byte[] d, int pos)
+        {
+            try
+            {
+                int p = pos;
+                int guard = 0;
+                while (p + 8 <= d.Length && guard++ < 64)
+                {
+                    uint size = BitConverter.ToUInt32(d, p);
+                    uint sig = BitConverter.ToUInt32(d, p + 4);
+                    if (size < 8 || p + (long)size > d.Length) break;
+                    if (sig == 0xA0000001 && size >= 8 + 780)
+                    {
+                        string u = Encoding.Unicode.GetString(d, p + 8 + 260, 520);
+                        int z = u.IndexOf('\0');
+                        if (z >= 0) u = u.Substring(0, z);
+                        u = Environment.ExpandEnvironmentVariables(u.Trim());
+                        if (u.Length > 2 && u[1] == ':') return u;
+                    }
+                    p += (int)size;
+                }
+            }
+            catch { }
+            return "";
         }
 
         public static bool IsUnder(string path, string root)
@@ -576,6 +866,17 @@ namespace ShieldGate
 
                 if (Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$"))
                     reasons.Add("target-odd-name");
+
+                // Shortcut trên ổ/thư mục trỏ ra %TEMP% (kể cả hồ sơ người dùng
+                // khác). Đích có thể đã bị cách ly: lỗi "Windows cannot find ...
+                // \Temp\1.exe" khi bấm shortcut chính là dấu hiệu này.
+                if (target.Length > 0 && !IsUnder(target, root))
+                {
+                    string te = Path.GetExtension(target).ToLowerInvariant();
+                    if ((te == ".exe" || te == ".scr" || te == ".com" || te == ".pif")
+                        && IsTempPath(target))
+                        reasons.Add("target-temp-exe");
+                }
 
                 // Shortcut dat ten giong nhan o dia: dau hieu kinh dien cua virus USB.
                 try
@@ -649,18 +950,11 @@ namespace ShieldGate
                 catch { }
             }
 
-            int score = 0;
-            foreach (string r in reasons)
-            {
-                if (r.StartsWith("target=") || r.StartsWith("args=") || r == "shadows-hidden-folder"
-                    || r.StartsWith("shadows-hidden-document=")
-                    || r.StartsWith("args-relative-exe=") || r.StartsWith("args-drive-exe=")
-                    || r == "drive-shortcut-name"
-                    || r == "target-in-hidden-folder" || r == "target-in-fake-folder")
-                    score += 3;
-                else score += 2;
-            }
-            return score >= 3;
+            // Trọng số và ngưỡng lấy từ rules.json (AGENTS điều 7). Trước đây
+            // chỗ này cộng cứng 3/2 nên target-odd-name (2 điểm) không bao giờ
+            // đủ ngưỡng 3 dù rules.json đã có trọng số riêng.
+            RulesData rules = Rules.Current;
+            return Scoring.Evaluate(reasons, rules) >= rules.ScoreThreshold;
         }
 
         // Tai lieu (.doc, .pdf...) bi an cung ten voi shortcut, trong khi shortcut

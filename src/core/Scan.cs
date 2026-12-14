@@ -173,13 +173,9 @@ namespace ShieldGate
                         {
                             if (exact)
                             {
-                                try
-                                {
-                                    hit = string.Equals(System.IO.Path.GetFullPath(path),
-                                        System.IO.Path.GetFullPath(root),
-                                        StringComparison.OrdinalIgnoreCase);
-                                }
-                                catch { }
+                                // So sánh được cả đường dẫn chứa ký tự ">" mà
+                                // Path.GetFullPath từ chối.
+                                hit = ShieldGate.Detect.SamePath(path, root);
                             }
                             else hit = ProcessImageUnder(path, root);
                         }
@@ -536,6 +532,8 @@ namespace ShieldGate
                 if (r.StartsWith("shadows-hidden-document=", StringComparison.OrdinalIgnoreCase)) return true;
                 if (r == "target-in-hidden-folder") return true;
                 if (r == "target-in-fake-folder") return true;
+                if (r == "target-odd-name") return true;
+                if (r == "target-temp-exe") return true;
             }
             return false;
         }
@@ -1317,12 +1315,14 @@ namespace ShieldGate
             ScanServices(list);
             LinkProcessesToPayloads(list);
             ScanUserProcesses(list);
+            ScanImpostorChildren(list);
 
             // Cac o dia va thu muc nguoi dung: noi virus tha shortcut/thu muc gia
             // va giau du lieu. Quet goc o de tim ban sao tren may bi nhiem.
             if (cancelled != null && cancelled()) return list;
             if (stage != null) stage(S.Pc.StageDrives);
             ScanDriveRoots(list);
+            ScanDriveShortcuts(list);
             ScanUserFolders(list);
 
             // Tệp đã bị cách ly mà vẫn có mặt: ghi rõ để người dùng biết phải
@@ -1399,16 +1399,29 @@ namespace ShieldGate
                 {
                     try
                     {
-                        string ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+                        // Ký tự NTFS như ">" làm Path.GetExtension/GetFileName ném
+                        // lỗi; dùng bản đọc chuỗi của Detect.
+                        string ext = ShieldGate.Detect.Ext(path);
                         if (ext != ".exe" && ext != ".scr" && ext != ".com" && ext != ".pif") continue;
-                        string leaf = System.IO.Path.GetFileName(path).ToLowerInvariant();
+                        string leaf = ShieldGate.Detect.Leaf(path).ToLowerInvariant();
                         FileAttributes a = File.GetAttributes(path);
                         bool hid = (a & (FileAttributes.Hidden | FileAttributes.System)) != 0;
                         string why = null;
                         if (ShieldGate.Detect.SystemNames.Contains(leaf)) why = "fake-system-name";
+                        // 1.exe trong %TEMP% là payload của mẫu shortcut đang gặp;
+                        // không cần thuộc tính ẩn vì bản mới để tệp hiện rõ.
+                        else if (Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$")
+                                 && !ShieldGate.Detect.IsSigned(path))
+                            why = "odd-exe-name";
+                        // Bản sao tên ngẫu nhiên thả ngay trong %APPDATA%/Temp.
+                        // Mẫu 12/2026 để spoolsv.exe giả và tiến trình con
+                        // "bZBADQW@D[NB^]NEK>A^" cùng thư mục.
+                        else if (ShieldGate.Detect.IsRandomName(path)
+                                 && !ShieldGate.Detect.IsSigned(path))
+                            why = "random-exe-name";
                         else if (hid && !ShieldGate.Detect.IsSigned(path)) why = "hidden-unsigned-exe";
                         if (why == null) continue;
-                        PcItem i = New(PcKind.DroppedFile, true, System.IO.Path.GetFileName(path), why + "  ->  " + path);
+                        PcItem i = New(PcKind.DroppedFile, true, ShieldGate.Detect.Leaf(path), why + "  ->  " + path);
                         i.Data["path"] = path;
                         i.Data["root"] = dir;
                         findings.Add(i);
@@ -1484,7 +1497,7 @@ namespace ShieldGate
                             }
                             PcItem i = New(PcKind.DriveFakeFolder, true, t.Name,
                                            t.Path + "  ->  " + fc.Code);
-                            i.Data["root"] = System.IO.Path.GetDirectoryName(t.Path);
+                            i.Data["root"] = ShieldGate.Detect.DirName(t.Path);
                             i.Data["folder"] = t.Name;
                             findings.Add(i);
                             fakeDirs.Add(t.Path);
@@ -1501,11 +1514,21 @@ namespace ShieldGate
                     foreach (string fd in fakeDirs)
                         if (ShieldGate.Detect.IsUnder(t.Path, fd)) { inFake = true; break; }
                     if (inFake) continue;
-                    if (!ShieldGate.Detect.IsPayloadFile(t.Path)) continue;
+                    bool payload = ShieldGate.Detect.IsPayloadFile(t.Path);
+                    bool odd = !payload
+                        && Regex.IsMatch(t.Name, @"^\d{1,3}\.(exe|scr|com|pif)$",
+                                         RegexOptions.IgnoreCase)
+                        && !ShieldGate.Detect.IsSigned(t.Path);
+                    bool random = !payload && !odd
+                        && ShieldGate.Detect.IsRandomName(t.Name)
+                        && !ShieldGate.Detect.IsSigned(t.Path);
+                    if (!payload && !odd && !random) continue;
                     PcItem i = New(PcKind.DroppedFile, true, t.Name,
-                                   "payload-bundle  ->  " + t.Path);
+                                   (payload ? "payload-bundle  ->  "
+                                            : (odd ? "odd-exe-name  ->  " : "random-exe-name  ->  "))
+                                   + t.Path);
                     i.Data["path"] = t.Path;
-                    i.Data["root"] = System.IO.Path.GetDirectoryName(t.Path);
+                    i.Data["root"] = ShieldGate.Detect.DirName(t.Path);
                     findings.Add(i);
                     seen.Add(t.Path);
                 }
@@ -1592,7 +1615,7 @@ namespace ShieldGate
                         string path = Convert.ToString(mo["ExecutablePath"]);
                         if (string.IsNullOrEmpty(path)) continue;
                         if (path.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase)) continue;
-                        string leaf = System.IO.Path.GetFileName(path).ToLowerInvariant();
+                        string leaf = ShieldGate.Detect.Leaf(path).ToLowerInvariant();
                         bool odd = Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$");
                         bool removable = false;
                         try
@@ -1665,10 +1688,10 @@ namespace ShieldGate
                                     if (!dup)
                                     {
                                         PcItem f = New(PcKind.DroppedFile, true,
-                                            System.IO.Path.GetFileName(exe),
+                                            ShieldGate.Detect.Leaf(exe),
                                             "service-image  ->  " + exe);
                                         f.Data["path"] = exe;
-                                        f.Data["root"] = System.IO.Path.GetDirectoryName(exe);
+                                        f.Data["root"] = ShieldGate.Detect.DirName(exe);
                                         findings.Add(f);
                                     }
                                 }
@@ -1820,7 +1843,7 @@ namespace ShieldGate
                         if (path.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase)) continue;
                         int pid = Convert.ToInt32(mo["ProcessId"]);
                         if (pid == self || known.Contains(pid)) continue;
-                        string dir = System.IO.Path.GetDirectoryName(path) ?? "";
+                        string dir = ShieldGate.Detect.DirName(path);
                         bool hit = false;
                         foreach (string d in dirs)
                         {
@@ -1840,7 +1863,7 @@ namespace ShieldGate
                         // để cách ly sau khi tiến trình đã dừng.
                         if (!knownFiles.Contains(path))
                         {
-                            PcItem f = New(PcKind.DroppedFile, true, System.IO.Path.GetFileName(path),
+                            PcItem f = New(PcKind.DroppedFile, true, ShieldGate.Detect.Leaf(path),
                                            "process-image  ->  " + path);
                             f.Data["path"] = path;
                             f.Data["root"] = dir;
@@ -1900,40 +1923,58 @@ namespace ShieldGate
                         if (!ShieldGate.Detect.IsUserWritablePath(path)) continue;
                         int pid = Convert.ToInt32(mo["ProcessId"]);
                         if (pid == self || known.Contains(pid)) continue;
-                        string leaf = System.IO.Path.GetFileName(path).ToLowerInvariant();
+                        string leaf = ShieldGate.Detect.Leaf(path).ToLowerInvariant();
                         bool numeric = Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$");
                         bool sibling = ShieldGate.Detect.HasPayloadSibling(
-                            System.IO.Path.GetDirectoryName(path));
+                            ShieldGate.Detect.DirName(path));
                         bool unsigned = !ShieldGate.Detect.IsSigned(path);
                         bool temp = Regex.IsMatch(path.ToLowerInvariant(),
                             @"\\(temp|programdata)\\");
+                        // Tên ngẫu nhiên ("bZBADQW@D[NB^]NEK>A^") và ảnh đã bị xoá
+                        // khỏi đĩa nhưng tiến trình vẫn chạy: bộ lọc cũ chỉ xét tên
+                        // số/cạnh payload/nằm trong Temp nên bỏ sót cả hai. Ảnh đã
+                        // mất thì không thể cách ly, chỉ dừng được tiến trình.
+                        // Chữ ký hợp lệ thì bỏ qua: phần mềm thật lắm khi có tên lạ.
+                        bool random = ShieldGate.Detect.IsRandomName(path)
+                                      && !ShieldGate.Detect.IsSigned(path);
+                        bool gone = false;
+                        try { gone = !File.Exists(path); } catch { }
                         // Ảnh của tiến trình vừa bị cách ly mà tiến trình vẫn chạy:
                         // chính nó đang giữ/ghi lại payload. Nhật ký máy bệnh 3:
                         // opera.exe bị cách ly nhưng adback.dat trở lại sau 23 giây.
                         bool ghost = Settings.PcReinfectCount(path, 10) > 0;
-                        // Chỉ báo khi có dấu hiệu mạnh: tên số, cạnh payload, ảnh đã
-                        // bị cách ly, hoặc không chữ ký trong Temp/ProgramData. Ứng
-                        // dụng portable có chữ ký ở Downloads/Desktop không bị làm phiền.
-                        if (!numeric && !sibling && !ghost && !(unsigned && temp)) continue;
+                        // Ảnh đã mất chỉ đáng ngờ khi tên ngẫu nhiên hoặc nằm trong
+                        // Temp/ProgramData/cạnh payload: ứng dụng tự cập nhật cũng có
+                        // thể xoá ảnh đang chạy (Teams, Chrome trong AppData).
+                        bool goneSuspect = gone && (random || temp || sibling);
+                        // Chỉ báo khi có dấu hiệu mạnh: tên số/ngẫu nhiên, cạnh
+                        // payload, ảnh đã bị cách ly hoặc đã mất, hoặc không chữ ký
+                        // trong Temp/ProgramData. Ứng dụng portable có chữ ký ở
+                        // Downloads/Desktop không bị làm phiền.
+                        if (!numeric && !sibling && !ghost && !random && !goneSuspect
+                            && !(unsigned && temp)) continue;
 
+                        string code = sibling ? "sideload-process"
+                                    : ghost ? "reinfected-payload"
+                                    : goneSuspect ? "deleted-image"
+                                    : random ? "random-image-name"
+                                    : numeric ? "odd-exe-name"
+                                    : "unsigned-image-in-drop-folder";
                         PcItem i = New((sibling || ghost) ? PcKind.SideloadProcess : PcKind.FakeProcess,
                             true, Convert.ToString(mo["Name"]),
-                            path + "  [PID " + pid + "]  (chay tu thu muc nguoi dung"
-                            + (sibling ? ", canh payload, sideload-process"
-                                       : (ghost ? ", anh da bi cach ly, tien trinh van chay"
-                                                : (unsigned ? ", khong chu ky" : ""))) + ")");
+                            path + "  [PID " + pid + "]  (" + code + ")");
                         i.Data["pid"] = pid;
                         i.Data["path"] = path;
                         findings.Add(i);
                         known.Add(pid);
 
-                        if (!knownFiles.Contains(path))
+                        if (!gone && !knownFiles.Contains(path))
                         {
                             PcItem f = New(PcKind.DroppedFile, true,
-                                System.IO.Path.GetFileName(path),
+                                ShieldGate.Detect.Leaf(path),
                                 "process-image  ->  " + path);
                             f.Data["path"] = path;
-                            f.Data["root"] = System.IO.Path.GetDirectoryName(path);
+                            f.Data["root"] = ShieldGate.Detect.DirName(path);
                             findings.Add(f);
                             knownFiles.Add(path);
                         }
@@ -1943,6 +1984,135 @@ namespace ShieldGate
                 }
             }
             catch { }
+        }
+
+        // Tiến trình con của một tiến trình đã bị đánh dấu. Mẫu 12/2026 giữ hai
+        // bản: spoolsv.exe giả trong %APPDATA% và một bản sao tên ngẫu nhiên;
+        // giết một bản thì bản kia bật lại nên người dùng thấy "xoá là hồi sinh".
+        // Con của spoolsv.exe (tiến trình không sinh con) hoặc của bất kỳ mục
+        // mạo danh nào cũng là mục cần dừng, dù tên có vẻ hợp lệ.
+        private static void ScanImpostorChildren(List<PcItem> findings)
+        {
+            HashSet<int> flagged = new HashSet<int>();
+            HashSet<string> knownFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (PcItem x in findings)
+            {
+                if (x.Kind == PcKind.Process || x.Kind == PcKind.FakeProcess
+                    || x.Kind == PcKind.SideloadProcess)
+                {
+                    int id;
+                    if (x.Data.ContainsKey("pid")
+                        && int.TryParse(Convert.ToString(x.Data["pid"]), out id) && id > 0)
+                        flagged.Add(id);
+                }
+                string p = Str(x, "path");
+                if (p.Length > 0) knownFiles.Add(p);
+            }
+            if (flagged.Count == 0) return;
+
+            List<ProcLink> all = new List<ProcLink>();
+            try
+            {
+                ManagementScope scope = new ManagementScope(@"\\.\root\cimv2");
+                scope.Connect();
+                ManagementObjectSearcher s = new ManagementObjectSearcher(scope, new ObjectQuery(
+                    "SELECT ProcessId, ParentProcessId, Name, ExecutablePath FROM Win32_Process"));
+                s.Options.Timeout = TimeSpan.FromSeconds(10);
+                foreach (ManagementBaseObject o in s.Get())
+                {
+                    ManagementObject mo = o as ManagementObject;
+                    if (mo == null) continue;
+                    try
+                    {
+                        ProcLink p = new ProcLink();
+                        p.Pid = Convert.ToInt32(mo["ProcessId"]);
+                        p.Parent = Convert.ToInt32(mo["ParentProcessId"]);
+                        p.Name = Convert.ToString(mo["Name"]);
+                        p.Path = Convert.ToString(mo["ExecutablePath"]) ?? "";
+                        all.Add(p);
+                    }
+                    catch { }
+                    finally { try { mo.Dispose(); } catch { } }
+                }
+            }
+            catch { return; }
+
+            string selfPath = "";
+            try { selfPath = Process.GetCurrentProcess().MainModule.FileName; }
+            catch { }
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            foreach (int pid in ImpostorChildren(flagged, all, 200))
+            {
+                ProcLink p = null;
+                foreach (ProcLink x in all)
+                    if (x.Pid == pid) { p = x; break; }
+                if (p == null) continue;
+                // Cùng ảnh với tiến trình đã bị đánh dấu (trình duyệt tạo nhiều
+                // tiến trình con từ một opera.exe): dừng theo ảnh đã đủ, thêm mục
+                // chỉ làm danh sách dài và trùng.
+                if (p.Path.Length > 0 && knownFiles.Contains(p.Path)) continue;
+                if (p.Path.Length > 0)
+                {
+                    if (string.Equals(p.Path, selfPath, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (win.Length > 0 && p.Path.StartsWith(win + "\\",
+                                                           StringComparison.OrdinalIgnoreCase))
+                        continue;
+                }
+                PcItem i = New(PcKind.FakeProcess, true, p.Name,
+                               p.Path + "  [PID " + p.Pid + "]  (impostor-child)");
+                i.Data["pid"] = p.Pid;
+                i.Data["path"] = p.Path;
+                findings.Add(i);
+
+                // Ảnh của tiến trình con cũng phải rời máy; chỉ cách ly tệp trong
+                // vùng người dùng ghi được và chưa có chữ ký, để không chạm tệp
+                // hệ thống mà tiến trình hợp lệ lỡ sinh ra.
+                bool exists = false;
+                try { exists = p.Path.Length > 0 && File.Exists(p.Path); }
+                catch { }
+                if (!exists || knownFiles.Contains(p.Path)) continue;
+                if (!ShieldGate.Detect.IsUserWritablePath(p.Path)
+                    || ShieldGate.Detect.IsSigned(p.Path)) continue;
+                PcItem f = New(PcKind.DroppedFile, true, ShieldGate.Detect.Leaf(p.Path),
+                               "impostor-child-image  ->  " + p.Path);
+                f.Data["path"] = p.Path;
+                f.Data["root"] = ShieldGate.Detect.DirName(p.Path);
+                findings.Add(f);
+                knownFiles.Add(p.Path);
+            }
+        }
+
+        internal sealed class ProcLink
+        {
+            public int Pid;
+            public int Parent;
+            public string Name = "";
+            public string Path = "";
+        }
+
+        // Mở rộng tập PID theo quan hệ cha-con, tối đa limit mục. Tách khỏi phần
+        // WMI để self-test kiểm được mà không cần chạy tiến trình thật.
+        internal static List<int> ImpostorChildren(HashSet<int> flagged, List<ProcLink> all,
+                                                    int limit)
+        {
+            List<int> result = new List<int>();
+            if (flagged == null || all == null || flagged.Count == 0 || limit <= 0) return result;
+            HashSet<int> seen = new HashSet<int>(flagged);
+            bool grew = true;
+            while (grew && result.Count < limit)
+            {
+                grew = false;
+                foreach (ProcLink p in all)
+                {
+                    if (p == null || p.Pid <= 0 || seen.Contains(p.Pid)) continue;
+                    if (!seen.Contains(p.Parent)) continue;
+                    seen.Add(p.Pid);
+                    result.Add(p.Pid);
+                    grew = true;
+                    if (result.Count >= limit) break;
+                }
+            }
+            return result;
         }
 
         // Tệp đã được cách ly trong ít phút gần đây nhưng nay lại có mặt. Nguồn
@@ -1976,10 +2146,10 @@ namespace ShieldGate
                 string p = kv.Key;
                 if (p.Length == 0 || covered.Contains(p)) continue;
                 try { if (!File.Exists(p)) continue; } catch { continue; }
-                PcItem r = New(PcKind.ReinfectSource, true, System.IO.Path.GetFileName(p),
+                PcItem r = New(PcKind.ReinfectSource, true, ShieldGate.Detect.Leaf(p),
                                p + "  ->  reinfected-payload x" + kv.Value);
                 r.Data["path"] = p;
-                r.Data["root"] = System.IO.Path.GetDirectoryName(p);
+                r.Data["root"] = ShieldGate.Detect.DirName(p);
                 findings.Add(r);
                 covered.Add(p);
             }
@@ -2030,7 +2200,7 @@ namespace ShieldGate
                             }
                             else if (it.Kind == UsbKind.Shortcut && it.High)
                             {
-                                PcItem i = New(PcKind.DriveShortcut, true, System.IO.Path.GetFileName(it.Path),
+                                PcItem i = New(PcKind.DriveShortcut, true, ShieldGate.Detect.Leaf(it.Path),
                                                it.Path + "  ->  " + string.Join("; ", it.Codes.ToArray()));
                                 i.Data["path"] = it.Path;
                                 i.Data["root"] = root;
@@ -2039,7 +2209,7 @@ namespace ShieldGate
                             }
                             else if (it.Kind == UsbKind.RootExe && it.High)
                             {
-                                PcItem i = New(PcKind.DriveExe, true, System.IO.Path.GetFileName(it.Path),
+                                PcItem i = New(PcKind.DriveExe, true, ShieldGate.Detect.Leaf(it.Path),
                                                it.Path + "  ->  " + string.Join("; ", it.Codes.ToArray()));
                                 i.Data["path"] = it.Path;
                                 i.Data["root"] = root;
@@ -2051,13 +2221,55 @@ namespace ShieldGate
                                 // inf.bin/Mtext.bin/ATTT.ico: bien the Docusment khong
                                 // co open/shellexecute trong autorun.inf.
                                 PcItem i = New(PcKind.DriveMarker, true,
-                                               System.IO.Path.GetFileName(it.Path),
+                                               ShieldGate.Detect.Leaf(it.Path),
                                                it.Path + "  ->  " + string.Join("; ", it.Codes.ToArray()));
                                 i.Data["path"] = it.Path;
                                 i.Data["root"] = root;
                                 MarkDriveManual(i, root);
                                 findings.Add(i);
                             }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        // Shortcut nằm trong thư mục con của ổ rời, không chỉ ở gốc. Mẫu mới đặt
+        // E:\DATA_MT4XZ7LS\DATA_MT4XZ7LS.lnk trỏ ra %TEMP%\1.exe nên quét gốc ổ
+        // một mình sẽ bỏ sót. Giới hạn độ sâu để không quét cả ổ dung lượng lớn.
+        private static void ScanDriveShortcuts(List<PcItem> findings)
+        {
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (PcItem x in findings)
+            {
+                string p = Str(x, "path");
+                if (p.Length > 0) seen.Add(p);
+            }
+            try
+            {
+                foreach (DriveInfo d in DriveInfo.GetDrives())
+                {
+                    try
+                    {
+                        if (!d.IsReady || d.DriveType != DriveType.Removable) continue;
+                        string root = d.RootDirectory.FullName;
+                        foreach (TreeItem t in Tree.Walk(root, null, 8000, 15, 3))
+                        {
+                            if (t.IsDir) continue;
+                            if (!string.Equals(System.IO.Path.GetExtension(t.Name), ".lnk",
+                                               StringComparison.OrdinalIgnoreCase)) continue;
+                            if (!seen.Add(t.Path)) continue;
+                            List<string> why;
+                            if (!ShieldGate.Detect.LnkVerdict(t.Path, root, t.Attrs, out why))
+                                continue;
+                            PcItem i = New(PcKind.DriveShortcut, true, t.Name,
+                                           t.Path + "  ->  " + string.Join("; ", why.ToArray()));
+                            i.Data["path"] = t.Path;
+                            i.Data["root"] = root;
+                            MarkDriveManual(i, root);
+                            findings.Add(i);
                         }
                     }
                     catch { }
@@ -2091,7 +2303,7 @@ namespace ShieldGate
                 {
                     try
                     {
-                        string ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+                        string ext = ShieldGate.Detect.Ext(path);
                         if (ext != ".lnk" && !ShieldGate.Detect.ScriptExts.Contains(ext)) continue;
                         FileAttributes attrs = File.GetAttributes(path);
                         List<string> why;
@@ -2100,7 +2312,7 @@ namespace ShieldGate
                             : ShieldGate.Detect.ScriptVerdict(path, attrs, 0, out why);
                         if (!bad) continue;
                         PcItem i = New(ext == ".lnk" ? PcKind.DriveShortcut : PcKind.DroppedFile,
-                                       true, System.IO.Path.GetFileName(path),
+                                       true, ShieldGate.Detect.Leaf(path),
                                        path + "  ->  " + string.Join("; ", why.ToArray()));
                         i.Data["path"] = path;
                         i.Data["root"] = dir;
@@ -2239,7 +2451,7 @@ namespace ShieldGate
                 {
                     try { if (Directory.Exists(path)) continue; }
                     catch { continue; }
-                    string ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+                    string ext = ShieldGate.Detect.Ext(path);
                     bool isExe = ext == ".exe" || ext == ".scr" || ext == ".com" || ext == ".pif";
                     if (!ShieldGate.Detect.ScriptExts.Contains(ext) && ext != ".lnk" && !isExe) continue;
                     FileAttributes attrs = File.GetAttributes(path);
@@ -2260,7 +2472,7 @@ namespace ShieldGate
                             : ShieldGate.Detect.ScriptVerdict(path, attrs, 0, out why);
                     }
                     if (!bad) continue;
-                    PcItem i = New(PcKind.StartupFile, true, System.IO.Path.GetFileName(path),
+                    PcItem i = New(PcKind.StartupFile, true, ShieldGate.Detect.Leaf(path),
                                    string.Join("; ", why.ToArray()) + "  ->  " + path);
                     i.Data["path"] = path;
                     i.Data["root"] = folder;
@@ -2448,8 +2660,70 @@ namespace ShieldGate
             if (p.Length > 0) UsbScan.StopImage(p);
             string dir = Str(f, "root");
             if (dir.Length == 0 && p.Length > 0)
-                dir = System.IO.Path.GetDirectoryName(p) ?? "";
+                dir = ShieldGate.Detect.DirName(p);
             if (dir.Length > 0 && !IsSharedDropRoot(dir)) UsbScan.StopProcesses(dir);
+        }
+
+        // Dừng tiến trình vẫn chạy từ ảnh vừa cách ly, kể cả bản sao cùng thư mục
+        // mang tên ngẫu nhiên. Chỉ gọi sau khi đã cách ly nên danh sách ảnh đều
+        // là mẫu; không dừng cả thư mục dùng chung. Trả về số tiến trình đã dừng.
+        private static int StopQuarantinedImages(List<string> paths)
+        {
+            HashSet<string> exact = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string p in paths)
+            {
+                if (string.IsNullOrEmpty(p)) continue;
+                exact.Add(p);
+                string d = ShieldGate.Detect.DirName(p);
+                if (d.Length > 0) dirs.Add(d.TrimEnd('\\'));
+            }
+            if (exact.Count == 0) return 0;
+
+            int killed = 0;
+            int self = Process.GetCurrentProcess().Id;
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            try
+            {
+                ManagementScope scope = new ManagementScope(@"\\.\root\cimv2");
+                scope.Connect();
+                ManagementObjectSearcher s = new ManagementObjectSearcher(scope, new ObjectQuery(
+                    "SELECT ProcessId, Name, ExecutablePath FROM Win32_Process"));
+                s.Options.Timeout = TimeSpan.FromSeconds(10);
+                foreach (ManagementBaseObject o in s.Get())
+                {
+                    ManagementObject mo = o as ManagementObject;
+                    if (mo == null) continue;
+                    try
+                    {
+                        int pid = Convert.ToInt32(mo["ProcessId"]);
+                        if (pid == self) continue;
+                        string path = Convert.ToString(mo["ExecutablePath"]) ?? "";
+                        if (path.Length == 0) continue;
+                        if (win.Length > 0
+                            && path.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        bool hit = exact.Contains(path);
+                        if (!hit)
+                        {
+                            string d = ShieldGate.Detect.DirName(path);
+                            hit = d.Length > 0 && dirs.Contains(d.TrimEnd('\\'))
+                                  && ShieldGate.Detect.IsRandomName(path);
+                        }
+                        if (!hit) continue;
+                        try
+                        {
+                            using (Process p = Process.GetProcessById(pid)) p.Kill();
+                            killed++;
+                        }
+                        catch { }
+                    }
+                    catch { }
+                    finally { try { mo.Dispose(); } catch { } }
+                }
+            }
+            catch { }
+            return killed;
         }
 
         public static void Fix(IList<PcItem> items, Action<PcItem, bool, string> done, Func<bool> cancelled,
@@ -2638,12 +2912,35 @@ namespace ShieldGate
                 }
                 foreach (string p in reborn)
                 {
-                    string dir = System.IO.Path.GetDirectoryName(p) ?? "";
+                    string dir = ShieldGate.Detect.DirName(p);
                     UsbScan.StopImage(p);
                     if (dir.Length > 0 && !IsSharedDropRoot(dir)) UsbScan.StopProcesses(dir);
                     string again;
                     if (Quarantine.Add(p, dir, batch, "resurrected", out again))
                         Log.Write(S.Log.PcReinfected(p), "WARN");
+                }
+
+                // Cặp tiến trình canh nhau: ảnh đã rời đĩa nhưng bản sao còn trong
+                // bộ nhớ vẫn bật lại. Mẫu 12/2026 để spoolsv.exe giả trong %APPDATA%
+                // và tiến trình con "bZBADQW@D[NB^]NEK>A^"; giết một bản thì bản
+                // kia dựng lại, nên phải dừng cả hai ngay trong lượt sửa.
+                if (quarantined.Count > 0)
+                {
+                    for (int round = 0; round < 3; round++)
+                    {
+                        if (cancelled != null && cancelled()) break;
+                        int rebornKilled = StopQuarantinedImages(quarantined);
+                        if (rebornKilled == 0) break;
+                        Log.Write(S.Log.ProcessReborn(rebornKilled), "WARN");
+                        foreach (string p in quarantined)
+                        {
+                            try { if (!File.Exists(p)) continue; }
+                            catch { continue; }
+                            string again;
+                            Quarantine.Add(p, ShieldGate.Detect.DirName(p),
+                                           batch, "resurrected", out again);
+                        }
+                    }
                 }
             }
             finally
@@ -2719,9 +3016,18 @@ namespace ShieldGate
                 using (Process p = Process.GetProcessById(pid))
                 {
                     string name = f.Arg1 ?? "";
-                    if (name.Length > 0
-                        && !string.Equals(p.ProcessName + ".exe", name, StringComparison.OrdinalIgnoreCase)
-                        && !string.Equals(p.ProcessName, name, StringComparison.OrdinalIgnoreCase))
+                    // ProcessName có thể ném lỗi với tên chứa ký tự NTFS như ">";
+                    // khi đó phần kiểm tra ảnh bên dưới vẫn đủ chắc.
+                    bool sameName = true;
+                    try
+                    {
+                        sameName = string.Equals(p.ProcessName + ".exe", name,
+                                                 StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(p.ProcessName, name,
+                                                 StringComparison.OrdinalIgnoreCase);
+                    }
+                    catch { }
+                    if (name.Length > 0 && !sameName)
                     {
                         error = S.Err.ProcessChanged(name);
                         return false;
@@ -2731,7 +3037,7 @@ namespace ShieldGate
                     {
                         string actual = Native.ProcessImagePath(pid);
                         if (actual.Length > 0
-                            && !string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                            && !ShieldGate.Detect.SamePath(actual, expected))
                         {
                             error = S.Err.ProcessChanged(name);
                             return false;

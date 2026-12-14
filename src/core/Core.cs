@@ -16,7 +16,7 @@ namespace ShieldGate
     internal static class AppInfo
     {
         public const string Name = "ShieldGate";
-        public const string Version = "3.3.5";
+        public const string Version = "3.3.7";
         // Địa chỉ công khai của kho mã nguồn; nút GitHub ở trang Giới thiệu dùng.
         public const string ProjectUrl = "https://github.com/GnasValluk/shieldgate";
         public const string TaskName = "ShieldGate USB Guard";
@@ -759,8 +759,12 @@ namespace ShieldGate
             }
             string rel;
             try { rel = path.Substring(root.Length).TrimStart('\\'); }
-            catch { rel = System.IO.Path.GetFileName(path); }
-            if (string.IsNullOrEmpty(rel)) rel = System.IO.Path.GetFileName(path);
+            catch { rel = ShieldGate.Detect.Leaf(path); }
+            if (string.IsNullOrEmpty(rel)) rel = ShieldGate.Detect.Leaf(path);
+            // Tên mẫu có thể chứa ký tự NTFS hợp lệ mà Win32/.NET cấm (">", "|").
+            // Đổi sang "_" cho tên trong kho; manifest giữ đường dẫn gốc nên vẫn
+            // khôi phục đúng chỗ.
+            rel = SafeRel(rel);
 
             string from = WinPath.Ext(path);
             if (!WinPath.Exists(from))
@@ -842,6 +846,23 @@ namespace ShieldGate
             Log.Write(keepSource ? S.Log.QuarantinedCopy(path, reason)
                                  : S.Log.Quarantined(path, reason), "WARN");
             return true;
+        }
+
+        // Tên tệp trong kho cách ly: thay ký tự Win32 cấm và ký tự điều khiển
+        // bằng "_" để Path.Combine/GetDirectoryName không ném lỗi. Tên gốc vẫn
+        // nằm trong manifest.csv để khôi phục.
+        private static string SafeRel(string rel)
+        {
+            if (string.IsNullOrEmpty(rel)) return "file";
+            StringBuilder sb = new StringBuilder(rel.Length);
+            foreach (char c in rel)
+            {
+                bool bad = c < ' ' || c == '>' || c == '<' || c == '|' || c == '"'
+                           || c == '?' || c == '*' || c == ':';
+                sb.Append(bad ? '_' : c);
+            }
+            string s = sb.ToString().Trim('\\');
+            return s.Length == 0 ? "file" : s;
         }
 
         private static bool RemoveFlagged(string path)

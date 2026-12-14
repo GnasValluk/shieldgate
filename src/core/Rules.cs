@@ -10,7 +10,7 @@ namespace ShieldGate
 {
     internal sealed class RulesData
     {
-        public const int CurrentVersion = 9;
+        public const int CurrentVersion = 10;
 
         public int Version = CurrentVersion;
         public int ScoreThreshold = 3;
@@ -356,6 +356,7 @@ namespace ShieldGate
                 if (root == null) throw new FormatException("rules.json phai la object");
 
                 data.Version = Json.Int(root, "version", data.Version);
+                int fileVersion = data.Version;
                 if (data.Version < RulesData.CurrentVersion)
                 {
                     // Tệp cũ thiếu khoá mới: giữ mặc định trong mã và chỉ thêm phần
@@ -442,6 +443,15 @@ namespace ShieldGate
                         if (w > 10) w = 10;
                         data.AddWeight(kv.Key, w);
                     }
+                }
+
+                // rules.json cũ đã ghi target-odd-name = 2 và sẽ đè lên mặc định
+                // mới. Đây là bản sửa lỗi bỏ sót shortcut -> %TEMP%\1.exe trên
+                // máy khách, nên ép lại trọng số an toàn khi nâng từ bản < 10.
+                if (fileVersion < 10)
+                {
+                    data.AddWeight("target-odd-name", 3);
+                    data.AddWeight("target-temp-exe", 4);
                 }
             }
             catch (Exception e)
@@ -648,7 +658,7 @@ namespace ShieldGate
                 { "target", 3 }, { "args", 3 }, { "args-relative-exe", 4 },
                 { "args-drive-exe", 4 }, { "shadows-hidden-folder", 4 },
                 { "target-in-hidden-folder", 4 }, { "target-in-fake-folder", 4 },
-                { "target-odd-name", 2 }, { "named-after-drive", 3 },
+                { "target-odd-name", 3 }, { "named-after-drive", 3 },
                 { "target-on-drive", 2 }, { "target-missing", 1 },
                 { "unreadable-hidden", 2 }, { "markers", 2 }, { "encoded-vbscript", 4 },
                 { "autorun-payload", 5 }, { "hidden-root-exe", 4 },
@@ -669,7 +679,9 @@ namespace ShieldGate
                 { "root-marker", 3 }, { "payload-sibling", 5 },
                 { "script-in-drop-folder", 4 }, { "missing-payload-path", 3 },
                 { "sideload-process", 5 }, { "reinfected-payload", 5 },
-                { "autorun-icon-only", 1 }
+                { "autorun-icon-only", 1 },
+                // 3.3.6 - shortcut tro thang vao %TEMP%\1.exe (may khach 12/2026)
+                { "target-temp-exe", 4 }
             });
             return d;
         }
@@ -677,7 +689,7 @@ namespace ShieldGate
         // Tệp mẫu: người dùng có thể sửa trực tiếp. Giữ đồng bộ với Defaults().
         public const string DefaultJson =
 @"{
-  ""version"": 9,
+  ""version"": 10,
   ""scoreThreshold"": 3,
   ""limits"": { ""maxFiles"": 150000, ""maxSeconds"": 300 },
   ""behavior"": { ""lnkBurst"": 15, ""writeBurst"": 400, ""windowSeconds"": 10, ""alertSeconds"": 600 },
@@ -711,7 +723,7 @@ namespace ShieldGate
   ""weights"": {
     ""target"": 3, ""args"": 3, ""args-relative-exe"": 4, ""args-drive-exe"": 4,
     ""shadows-hidden-folder"": 4, ""target-in-hidden-folder"": 4, ""target-in-fake-folder"": 4,
-    ""target-odd-name"": 2, ""named-after-drive"": 3, ""target-on-drive"": 2,
+    ""target-odd-name"": 3, ""named-after-drive"": 3, ""target-on-drive"": 2,
     ""target-missing"": 1, ""unreadable-hidden"": 2, ""markers"": 2, ""encoded-vbscript"": 4,
     ""autorun-payload"": 5, ""hidden-root-exe"": 4, ""fake-folder-exe"": 5,
     ""nameless-folder"": 4, ""payload-bundle"": 5, ""fake-folder-clsid"": 5,
@@ -724,7 +736,7 @@ namespace ShieldGate
     ""fake-recycle-bin"": 5, ""root-decoy-exe"": 3,
     ""root-marker"": 3, ""payload-sibling"": 5, ""script-in-drop-folder"": 4,
     ""missing-payload-path"": 3, ""sideload-process"": 5, ""reinfected-payload"": 5,
-    ""autorun-icon-only"": 1
+    ""autorun-icon-only"": 1, ""target-temp-exe"": 4
   }
 }
 ";

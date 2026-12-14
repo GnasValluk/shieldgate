@@ -392,6 +392,7 @@ namespace ShieldGate
                 if (code == "target-missing") return TargetMissing;
                 if (code == "target-on-drive") return TargetOnDrive;
                 if (code == "target-odd-name") return TargetOddName;
+                if (code == "target-temp-exe") return TargetTempExe;
                 if (code == "target-in-hidden-folder") return TargetInHidden;
                 if (code == "target-in-fake-folder") return TargetInFake;
                 if (code == "named-after-drive") return NamedAfterDrive;
@@ -431,6 +432,7 @@ namespace ShieldGate
                 if (code == "payload-sibling") return PayloadSibling;
                 if (code == "script-in-drop-folder") return ScriptInDropFolder;
                 if (code == "missing-payload-path") return MissingPayloadPath;
+                if (code == "random-exe-name") return RandomExeName;
                 if (code == "reinfected-payload") return ReinfectedPayload;
                 if (code == "sideload-process") return SideloadProcess;
                 return "";
@@ -456,6 +458,7 @@ namespace ShieldGate
             public static string DriveExeArg(string payload) { return T("Shortcut chạy tệp nằm trên chính ổ này: " + payload, "Shortcut runs a file on this drive: " + payload); }
             public static string TargetOnDrive { get { return T("Shortcut trỏ tới tệp trên chính ổ này.", "Shortcut points to a file on this drive."); } }
             public static string TargetOddName { get { return T("Shortcut trỏ tới tệp chạy có tên dạng số (1.exe, 2.exe…).", "Shortcut points to an executable with a numeric name (1.exe, 2.exe…)."); } }
+            public static string TargetTempExe { get { return T("Shortcut trỏ thẳng vào thư mục tạm (%TEMP%) - nơi virus thả payload.", "Shortcut points straight into the temp folder (%TEMP%) - where shortcut viruses drop payloads."); } }
             public static string TargetInHidden { get { return T("Shortcut trỏ vào một thư mục đang bị ẩn.", "Shortcut points into a hidden folder."); } }
             public static string TargetInFake { get { return T("Shortcut trỏ vào thư mục giả mạo của virus.", "Shortcut points into the virus's fake folder."); } }
             public static string NamedAfterDrive { get { return T("Shortcut mang đúng tên (nhãn) của ổ đĩa — chiêu cũ để bạn tưởng là biểu tượng ổ.", "Shortcut is named exactly like the drive label — an old trick to look like the drive icon."); } }
@@ -571,8 +574,13 @@ namespace ShieldGate
             }
             public static string SideloadProcess
             {
-                get { return T("Tiến trình có chữ ký chạy cạnh payload của virus — kiểu sideloading, thường là nguồn tạo lại tệp.",
-                               "Signed process running next to virus payload — a sideloading pattern, often the source that recreates files."); }
+                get { return T("Tiến trình có chữ ký chạy cạnh payload của virus - kiểu sideloading, thường là nguồn tạo lại tệp.",
+                               "Signed process running next to virus payload - a sideloading pattern, often the source that recreates files."); }
+            }
+            public static string RandomExeName
+            {
+                get { return T("Tệp chạy có tên chuỗi ngẫu nhiên (virus đặt tên để tránh bị nhận ra) và không có chữ ký.",
+                               "Executable with a random-looking name (a virus picks such names to avoid recognition) and no signature."); }
             }
         }
 
@@ -1118,6 +1126,11 @@ namespace ShieldGate
             {
                 return T("Tệp bị tạo lại ngay sau khi cách ly (đã dừng tiến trình nguồn và cách ly lại): " + path,
                          "File recreated right after quarantine (source process stopped, quarantined again): " + path);
+            }
+            public static string ProcessReborn(int count)
+            {
+                return T("Dừng lại " + count + " tiến trình vừa bật lại từ ảnh đã cách ly.",
+                         "Stopped " + count + " process(es) restarted from a quarantined image.");
             }
             public static string ReadOnlyCopied(int count, string root)
             {
@@ -2187,6 +2200,7 @@ namespace ShieldGate
             public static string FlaggedVisible { get { return T("mục chỉ gắn cờ (macro) hiện sẵn trong danh sách", "flag-only items (macros) are visible by default"); } }
             public static string NewRuleShadowDoc { get { return T("bắt tài liệu ẩn cùng tên và tên shortcut giả ổ đĩa", "catch a hidden same-name document and a drive-named shortcut"); } }
             public static string NewRulePeData { get { return T("bắt payload PE đổi đuôi .dat và autorun shellexecute", "catch a PE payload renamed to .dat and an autorun shellexecute"); } }
+            public static string TargetTempShortcut { get { return T("bắt shortcut trỏ ra %TEMP%\\1.exe trong thư mục cùng tên", "catch a shortcut to %TEMP%\\1.exe inside a same-name folder"); } }
             public static string NewRuleFakeRecycle { get { return T("bắt thư mục giả thùng rác có payload", "catch a fake Recycle Bin folder holding a payload"); } }
             public static string RootMarkers { get { return T("nhận ra bộ tệp đánh dấu Docusment và autorun chỉ có icon", "recognise the Docusment marker files and an icon-only autorun"); } }
             public static string CopyOnly { get { return T("ổ khoá ghi: sao chép mẫu vào kho, giữ nguyên bản gốc", "write-locked drive: copy the sample to quarantine and keep the source"); } }
@@ -2325,6 +2339,30 @@ namespace ShieldGate
                 {
                     return T("dấu hiệu mạnh nhưng dưới ngưỡng điểm thì không còn là mục High",
                              "a strong signal below the score threshold is no longer High");
+                }
+            }
+            public static string RandomName
+            {
+                get
+                {
+                    return T("nhận ra tên ngẫu nhiên của virus, không báo nhầm tên chương trình bình thường",
+                             "recognise a virus's random name without flagging ordinary program names");
+                }
+            }
+            public static string ImpostorChild
+            {
+                get
+                {
+                    return T("gom tiến trình con/cháu của tiến trình mạo danh, bỏ qua nhánh khác",
+                             "collect child and grandchild processes of an impostor, skipping other branches");
+                }
+            }
+            public static string PathChars
+            {
+                get
+                {
+                    return T("tên chứa ký tự NTFS mà .NET từ chối (\">\") vẫn tách được tên/thư mục/đuôi",
+                             "names with an NTFS-only character such as \">\" still split into name/folder/extension");
                 }
             }
             public static string DeepWalk

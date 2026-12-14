@@ -36,7 +36,7 @@ namespace ShieldGate
             Policy.PauseAllowed = false;
 
             int passed = 0;
-            int total = 101;
+            int total = 105;
             string firstError = "";
 
             Action<string, bool> check = delegate(string what, bool ok)
@@ -288,6 +288,35 @@ namespace ShieldGate
             catch (Exception e)
             {
                 check(S.Selftest.NewRuleShadowDoc, false);
+                Console.WriteLine("  " + e.Message);
+            }
+
+            // 9f2. Máy khách 12/2026: shortcut nằm trong thư mục cùng tên, trỏ ra
+            //      %TEMP%\1.exe đã bị xoá. Trước đây chỉ được 2 điểm nên bị bỏ sót.
+            try
+            {
+                string usb6 = Path.Combine(root, "usb6");
+                string folder = Path.Combine(usb6, "DATA_MT4XZ7LS");
+                Directory.CreateDirectory(folder);
+                string lnk = Path.Combine(folder, "DATA_MT4XZ7LS.lnk");
+                string gone = Path.Combine(Path.GetTempPath(), "1.exe");
+                bool made = MakeShortcut(lnk, gone, "");
+
+                bool saw = false, odd = false, temp = false, high = false;
+                UsbScanResult s6 = UsbScan.Detect(usb6, null, null);
+                foreach (UsbItem it in s6.Items)
+                {
+                    if (!string.Equals(it.Path, lnk, StringComparison.OrdinalIgnoreCase)) continue;
+                    saw = true;
+                    high = it.High;
+                    odd = HasCode(it, "target-odd-name");
+                    temp = HasCode(it, "target-temp-exe");
+                }
+                check(S.Selftest.TargetTempShortcut, made && saw && odd && temp && high);
+            }
+            catch (Exception e)
+            {
+                check(S.Selftest.TargetTempShortcut, false);
                 Console.WriteLine("  " + e.Message);
             }
 
@@ -2642,7 +2671,7 @@ namespace ShieldGate
                   && Rules.Current.PersistExts.Contains(".bat")
                   && Rules.Current.RootMarkerNames.Contains("inf.bin")
                   && Rules.Current.ProtectionFiles.Contains("ATTT.ico")
-                  && RulesData.CurrentVersion == 9);
+                  && RulesData.CurrentVersion == 10);
 
             // 76. Bộ tệp của phần mềm bảo vệ USB ở gốc ổ không phải marker virus;
             // autorun có open/shellexecute thì vẫn phải báo.
@@ -2694,6 +2723,67 @@ namespace ShieldGate
                   && UsbScan.ProcessImageUnder(@"C:\Temp\a.exe", @"C:\Temp\")
                   && !UsbScan.ProcessImageUnder(@"E:\DATA2\1.exe", @"E:\DATA")
                   && !UsbScan.ProcessImageUnder(@"C:\Windows\notepad.exe", @"C:\Temp"));
+
+            // 79. Tên ngẫu nhiên: mẫu thật "bZBADQW@D[NB^]NEK>A^" phải bị bắt, tên
+            //     chương trình và tên hệ thống bình thường không bị báo nhầm.
+            //     Mục khởi động trỏ tới bản sao đã bị cách ly cũng phải bị bắt,
+            //     nếu không mỗi lần đăng nhập Windows lại báo "System Error. Code: 2".
+            string randExe = System.IO.Path.Combine(Path.GetTempPath(), "shieldgate-selftest-drop")
+                             + "\\bZBADQW@D[NB^]NEK>A^.exe";
+            check(S.Selftest.RandomName,
+                  ShieldGate.Detect.IsRandomName("bZBADQW@D[NB^]NEK>A^")
+                  && ShieldGate.Detect.IsRandomName(
+                         @"C:\Users\A\AppData\Roaming\qwrtpsdfgzxcvbn.exe")
+                  && !ShieldGate.Detect.IsRandomName(@"C:\Users\A\AppData\Roaming\spoolsv.exe")
+                  && !ShieldGate.Detect.IsRandomName("GoogleUpdateSetup.exe")
+                  && !ShieldGate.Detect.IsRandomName("opera.exe")
+                  && !ShieldGate.Detect.IsRandomName("AT&T.exe")
+                  && !ShieldGate.Detect.IsRandomName("notepad")
+                  && ShieldGate.Detect.ExeLocationReason("\"" + randExe + "\"")
+                     == "missing-payload-path"
+                  && ShieldGate.Detect.EmbeddedExeReason(randExe) == "missing-payload-path");
+            // 80. Tiến trình con của tiến trình mạo danh bị gom theo cha, kể cả
+            //     cháu; nhánh khác không bị kéo theo.
+            bool childOk = false;
+            try
+            {
+                HashSet<int> flagged = new HashSet<int>();
+                flagged.Add(100);
+                List<PcScan.ProcLink> all = new List<PcScan.ProcLink>();
+                PcScan.ProcLink grandchild = new PcScan.ProcLink();
+                grandchild.Pid = 300;
+                grandchild.Parent = 200;
+                grandchild.Name = "bZBADQW@D[NB^]NEK>A^.exe";
+                all.Add(grandchild);   // con liệt kê trước cha
+                PcScan.ProcLink child = new PcScan.ProcLink();
+                child.Pid = 200;
+                child.Parent = 100;
+                child.Name = "spoolsv.exe";
+                all.Add(child);
+                PcScan.ProcLink other = new PcScan.ProcLink();
+                other.Pid = 400;
+                other.Parent = 999;
+                other.Name = "notepad.exe";
+                all.Add(other);
+
+                List<int> got = PcScan.ImpostorChildren(flagged, all, 200);
+                childOk = got.Count == 2 && got.Contains(200) && got.Contains(300)
+                          && !got.Contains(400) && !got.Contains(100);
+            }
+            catch { }
+            check(S.Selftest.ImpostorChild, childOk);
+
+            // 81. Đường dẫn có ký tự NTFS mà .NET từ chối (">") phải tách được
+            //     tên/thư mục/đuôi và so sánh được, nếu không mẫu bị bỏ qua.
+            string weird = @"C:\Users\A\AppData\Roaming\bZBADQW@D[NB^]NEK>A^.exe";
+            check(S.Selftest.PathChars,
+                  ShieldGate.Detect.Leaf(weird) == "bZBADQW@D[NB^]NEK>A^.exe"
+                  && ShieldGate.Detect.Ext(weird) == ".exe"
+                  && ShieldGate.Detect.DirName(weird) == @"C:\Users\A\AppData\Roaming"
+                  && ShieldGate.Detect.SamePath(weird, weird)
+                  && !ShieldGate.Detect.SamePath(weird, weird + ".bak")
+                  && ShieldGate.Detect.DirName(@"C:\a.exe") == @"C:\"
+                  && ShieldGate.Detect.Leaf(@"C:\a\b.lnk") == "b.lnk");
 
             try { Directory.Delete(root, true); }
             catch { }

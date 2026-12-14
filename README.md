@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/license-MIT-1f5e3d?style=flat-square" alt="MIT license">
   <img src="https://img.shields.io/badge/platform-Windows%207%2B-0078d4?style=flat-square" alt="Windows 7 or later">
   <img src="https://img.shields.io/badge/.NET%20Framework-4.0-5b6472?style=flat-square" alt=".NET Framework 4.0">
-  <img src="https://img.shields.io/badge/download-718%20KB-5b6472?style=flat-square" alt="About 718 KB">
+  <img src="https://img.shields.io/badge/download-735%20KB-5b6472?style=flat-square" alt="About 735 KB">
 </p>
 
 <p align="center">
@@ -45,6 +45,64 @@ Vietnamese and English interface. See [PRIVACY.md](PRIVACY.md).
 |---|---|---|
 | <img src="docs/screenshots/protect.png" alt="Protection switches"> | <img src="docs/screenshots/devices.png" alt="Peripheral devices and event timeline"> | <img src="docs/screenshots/drive-repair.png" alt="Drive repair with icon toolbar"> |
 | One switch per policy, with a plain-language note on what it blocks | Inventory with VID/PID/serial, trust marks, event timeline | Diagnose, preview, back up, check the file system; icons name themselves on hover |
+
+## What is new in 3.3.7
+
+- **Watchdog pairs are stopped together.** The 3.3.6 run on a client PC killed two
+  fake `spoolsv.exe` processes in `%APPDATA%\Roaming`, but a random-named child
+  (`bZBADQW@D[NB^]NEK>A^`) survived, kept restarting `spoolsv.exe`, and each failed
+  launch showed "System Error. Code: 2. The system cannot find the file specified."
+  The random child was holding the parent's image, so the file could not be
+  quarantined — deleting either one only resurrected the other.
+- **Random names are detected.** A process or executable whose name looks like a
+  random string (two or more odd symbols, or ten-plus letters with almost no
+  vowels and mixed case/digits) is flagged when it runs from a user-writable
+  folder. Ordinary names such as `spoolsv.exe`, `GoogleUpdateSetup.exe` and
+  `opera.exe` are not.
+- **Children of an impostor are flagged too.** Every child and grandchild of an
+  already-flagged process is added as `impostor-child`, so killing the parent no
+  longer leaves a live copy behind. A child's image is quarantined only when it
+  is unsigned and inside a user-writable folder.
+- **A process whose image was deleted is caught.** Some samples keep running
+  after their `.exe` is gone; the scan now reports `deleted-image` and stops the
+  process even though there is no file left to quarantine.
+- **Post-fix watchdog sweep.** After quarantine, ShieldGate stops any process
+  still running from a quarantined image (including random-named siblings in the
+  same folder) for up to three rounds and quarantines the file again if it comes
+  back.
+- **Startup entries pointing at the copy are removed.** A Run key or scheduled
+  task aimed at the now-missing random-named `.exe` is reported as
+  `missing-payload-path`, so Windows stops showing "System Error. Code: 2" at
+  every sign-in.
+- **Odd names no longer crash path handling.** `.NET` rejects names that NTFS
+  allows (`>` was in this sample's name) and used to skip the file and the
+  process silently. ShieldGate now splits and compares such paths itself, and
+  quarantine renames only the copy it stores (the manifest keeps the original
+  path).
+- **Self-test** grew to 105 checks: a real sample name is recognised while normal
+  program names are not, child/grandchild collection follows the process tree
+  without dragging in other branches, and names with `>` still split into
+  name/folder/extension.
+
+## What is new in 3.3.6
+
+- **Shortcuts whose target no longer exists are read again.** A shortcut virus
+  often points at a payload it already deleted, so Windows omits `LinkInfo` and
+  keeps the path only in the `LinkTargetIDList` (or an
+  `EnvironmentVariableDataBlock`). The old reader saw an empty target and scored
+  a barely-suspicious shortcut below the threshold. Both layouts are now parsed.
+- **Subfolders of removable drives are scanned for shortcuts.** The client sample
+  was `E:\DATA_MT4XZ7LS\DATA_MT4XZ7LS.lnk`, not a root shortcut. The machine scan
+  now walks up to three levels (8,000 files / 15 s per drive) and reuses the same
+  shortcut verdict as the drive scan.
+- **A visible numeric payload is caught.** `1.exe` in `%TEMP%`, AppData or a
+  payload tree is flagged even when it is not hidden, but only when it is
+  unsigned.
+- **Rules version 10** raises `target-odd-name` to 3 and adds `target-temp-exe`
+  (4). An older `rules.json` is migrated, so an existing weight of 2 cannot keep
+  hiding the sample.
+- **Self-test** grew to 102 checks, including a shortcut to a missing
+  `%TEMP%\1.exe` inside a same-name folder.
 
 ## What is new in 3.3.5
 
