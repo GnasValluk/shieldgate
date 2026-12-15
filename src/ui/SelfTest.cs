@@ -36,7 +36,7 @@ namespace ShieldGate
             Policy.PauseAllowed = false;
 
             int passed = 0;
-            int total = 106;
+            int total = 107;
             string firstError = "";
 
             Action<string, bool> check = delegate(string what, bool ok)
@@ -2806,9 +2806,46 @@ namespace ShieldGate
                   && ShieldGate.Detect.IsRunnableFile("qwrtpsdfgzxcvbn.exe")
                   && ShieldGate.Detect.IsRunnableFile("1.bat"));
 
+            // 83. Máy 12/2026: mục Run "NeetReplayExport" chạy
+            //     powershell -WindowStyle Hidden -File ...\Temp\opencode\neet_export\
+            //     supervise_export.ps1 bị báo "Nghiêm trọng" dù tên tệp do người
+            //     dùng đặt và tệp đã bị dọn. Script tên số, đặt ngay trong %TEMP%
+            //     hoặc có marker độc hại vẫn phải bắt.
+            try
+            {
+                // Ngoài thư mục dữ liệu self-test: đường dẫn trong đó được coi là
+                // của chính ShieldGate và bị bỏ qua có chủ đích.
+                string runDir = Path.Combine(Path.GetTempPath(), "shieldgate-selftest-run", "export");
+                Directory.CreateDirectory(runDir);
+                string benign = Path.Combine(runDir, "supervise_export.ps1");
+                string dropper = Path.Combine(runDir, "1.bat");
+                string dirty = Path.Combine(runDir, "cleanup.ps1");
+                File.WriteAllText(benign,
+                    "param($root)\r\nGet-ChildItem $root | Export-Csv out.csv\r\n",
+                    new UTF8Encoding(false));
+                File.WriteAllText(dropper, "@echo off\r\nstart 1.exe\r\n", new UTF8Encoding(false));
+                File.WriteAllText(dirty,
+                    "CreateObject(\"WScript.Shell\").Run \"attrib +h -s 1.exe\"\r\n"
+                    + "On Error Resume Next\r\n", new UTF8Encoding(false));
+                string hidden = "powershell.exe -NoProfile -ExecutionPolicy Bypass "
+                                + "-WindowStyle Hidden -File \"";
+                check(S.Selftest.BenignScriptRun,
+                      ShieldGate.Detect.CommandVerdict(hidden + benign + "\"") == null
+                      && ShieldGate.Detect.ExeLocationReason("\"" + benign + "\"") == null
+                      && ShieldGate.Detect.CommandVerdict(hidden + dropper + "\"") != null
+                      && ShieldGate.Detect.CommandVerdict("cmd.exe /c \"" + dirty + "\"") != null);
+            }
+            catch (Exception e)
+            {
+                check(S.Selftest.BenignScriptRun, false);
+                Console.WriteLine("  " + e.Message);
+            }
+
             try { Directory.Delete(root, true); }
             catch { }
             try { Directory.Delete(Path.Combine(Path.GetTempPath(), "shieldgate-selftest-sibling"), true); }
+            catch { }
+            try { Directory.Delete(Path.Combine(Path.GetTempPath(), "shieldgate-selftest-run"), true); }
             catch { }
 
             if (passed == total)

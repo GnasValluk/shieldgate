@@ -466,6 +466,64 @@ namespace ShieldGate
             return false;
         }
 
+        // Script (.bat/.cmd/.vbs/.ps1) do mot muc khoi dong/tac vu goi qua trinh
+        // thong dich (powershell -File, cmd /c ...). "Nam trong thu muc nguoi dung
+        // ghi duoc" mot minh chua du: may 12/2026 bao nham muc Run
+        // "NeetReplayExport" chay ...\Temp\opencode\neet_export\supervise_export.ps1
+        // (ten do nguoi dat, tep da bi don). Chi bao khi co them bang chung:
+        // ten may sinh (1.bat), dat ngay trong %TEMP%, hoac noi dung co marker
+        // script doc hai.
+        internal static bool ScriptPayloadSuspicious(string exe)
+        {
+            try
+            {
+                string leaf = Leaf(exe);
+                if (Ext(exe).Length == 0) return false;
+                if (Regex.IsMatch(leaf, @"^\d{1,3}\.[a-z0-9]{1,4}$", RegexOptions.IgnoreCase))
+                    return true;
+                if (IsRandomName(leaf)) return true;
+                if (IsInTempRoot(exe)) return true;
+                string low = Snippet(exe).ToLowerInvariant();
+                if (low.Length == 0) return false;
+                int hits = 0;
+                foreach (string m in ScriptMarkers)
+                    if (low.Contains(m)) hits++;
+                return hits >= 2;
+            }
+            catch { return false; }
+        }
+
+        // Tep nam ngay trong %TEMP% (khong qua thu muc con): dropper thuong tha
+        // thang vao day, con ung dung that tao thu muc rieng cua no.
+        private static bool IsInTempRoot(string path)
+        {
+            string dir = NormPath(DirName(path));
+            if (dir.Length == 0) return false;
+            string tmp = NormPath(Path.GetTempPath());
+            if (tmp.Length > 2 && string.Equals(dir, tmp, StringComparison.OrdinalIgnoreCase))
+                return true;
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            return win.Length > 0
+                   && string.Equals(dir, NormPath(Path.Combine(win, "Temp")),
+                                    StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Script co ten nguoi dat, khong phai dropper, trong thu muc nguoi dung
+        // ghi duoc: bang chung "temp-path"/"hidden-powershell" khong con gia tri
+        // khi chinh tep do da duoc xet la vo hai.
+        private static bool IsBenignScript(string path)
+        {
+            string exe = Environment.ExpandEnvironmentVariables((path ?? "").Trim().Trim('"', '\''));
+            if (exe.Length < 4 || !IsRooted(exe)) return false;
+            string ext = Ext(exe);
+            if (ext.Length == 0 || !Rules.Current.PersistExts.Contains(ext)) return false;
+            if (ext == ".exe" || ext == ".scr" || ext == ".com" || ext == ".pif") return false;
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (win.Length > 0 && exe.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return IsUserWritablePath(exe) && !ScriptPayloadSuspicious(exe);
+        }
+
         // Lenh khoi dong tro vao tep chay co vi tri / ten dang ngo, du khong co script.
         public static string ExeLocationReason(string cmd)
         {
@@ -503,7 +561,11 @@ namespace ShieldGate
                 // Script (.bat/.cmd/.vbs...) trong vùng người dùng ghi được: dropper
                 // của biến thể Docusment là 1.bat trong %TEMP% hoặc trên USB.
                 if (isScript)
-                    return (removable || IsUserWritablePath(exe)) ? "script-in-drop-folder" : null;
+                {
+                    if (removable) return "script-in-drop-folder";
+                    if (!IsUserWritablePath(exe)) return null;
+                    return ScriptPayloadSuspicious(exe) ? "script-in-drop-folder" : null;
+                }
 
                 if (removable) return "run-from-removable";
 
@@ -570,14 +632,18 @@ namespace ShieldGate
                 {
                     // Muc khoi dong/task tro vao dropper da bi cach ly (1.bat/1.exe
                     // trong %TEMP% hoac tren USB). Day la nguon lay tai sinh.
+                    // Script ten binh thuong (muc khoi dong cu cua mot cong cu
+                    // that, tep da bi don) khong tinh.
                     if (IsUserWritablePath(exe)
-                        && (isScript || PayloadNames.Contains(leaf) || IsRandomName(leaf)))
+                        && (PayloadNames.Contains(leaf) || IsRandomName(leaf)
+                            || (isScript && ScriptPayloadSuspicious(exe))))
                         return "missing-payload-path";
                     return null;
                 }
 
                 if (isScript)
-                    return IsUserWritablePath(exe) ? "script-in-drop-folder" : null;
+                    return IsUserWritablePath(exe) && ScriptPayloadSuspicious(exe)
+                           ? "script-in-drop-folder" : null;
 
                 if (IsPayloadFile(exe)) return "payload-file";
                 if (IsRandomName(leaf) && !IsSigned(exe) && IsUserWritablePath(exe))
@@ -1156,6 +1222,7 @@ namespace ShieldGate
             string primary = ExePathOf(cmd);
             List<string> candidates = new List<string>();
             List<string> quoted = new List<string>();
+            List<string> benignScripts = new List<string>();
             foreach (Match m in Regex.Matches(cmd, "\"([^\"]+\\.(exe|scr|com|pif|bat|cmd|vbs|vbe|js|jse|wsf|hta|ps1))\""))
             {
                 quoted.Add(m.Groups[1].Value);
@@ -1187,17 +1254,28 @@ namespace ShieldGate
                 if (reason != null && !c.Reasons.Contains(reason))
                     c.Reasons.Add(reason);
                 if (reason != null) c.High = true;
+                else if (IsBenignScript(arg)) benignScripts.Add(arg);
             }
 
             foreach (string[] p in HighPatterns)
-                if (Regex.IsMatch(cmd, p[0], RegexOptions.IgnoreCase))
+                if (Regex.IsMatch(cmd, p[0], RegexOptions.IgnoreCase) && !c.Reasons.Contains(p[1]))
                 {
                     c.Reasons.Add(p[1]);
                     c.High = true;
                 }
+            // Duong dan script da xet la vo hai khong con duoc tinh la "temp-path";
+            // neu khong, mot muc Run chay .ps1 ten nguoi dat trong %TEMP% van du
+            // hai dau hieu trung binh (an cua so + duong dan temp) de bi bao.
+            string medCmd = cmd;
+            foreach (string b in benignScripts)
+            {
+                int at = medCmd.IndexOf(b, StringComparison.OrdinalIgnoreCase);
+                if (at >= 0) medCmd = medCmd.Remove(at, b.Length);
+            }
             List<string> med = new List<string>();
             foreach (string[] p in MedPatterns)
-                if (Regex.IsMatch(cmd, p[0], RegexOptions.IgnoreCase)) med.Add(p[1]);
+                if (Regex.IsMatch(medCmd, p[0], RegexOptions.IgnoreCase) && !med.Contains(p[1]))
+                    med.Add(p[1]);
             if (!c.High && med.Count < 2) return null;
             c.Reasons.AddRange(med);
             return c;

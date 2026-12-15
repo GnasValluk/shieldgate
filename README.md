@@ -46,6 +46,26 @@ Vietnamese and English interface. See [PRIVACY.md](PRIVACY.md).
 | <img src="docs/screenshots/protect.png" alt="Protection switches"> | <img src="docs/screenshots/devices.png" alt="Peripheral devices and event timeline"> | <img src="docs/screenshots/drive-repair.png" alt="Drive repair with icon toolbar"> |
 | One switch per policy, with a plain-language note on what it blocks | Inventory with VID/PID/serial, trust marks, event timeline | Diagnose, preview, back up, check the file system; icons name themselves on hover |
 
+## What is new in 3.3.9
+
+- **A human-named script launched from a Run key is no longer "critical".**
+  The machine check reported `NeetReplayExport` - `powershell.exe ... -WindowStyle
+  Hidden -File ...\Temp\opencode\neet_export\supervise_export.ps1` - as
+  `script-in-drop-folder`. Living in a user-writable folder was enough on its own,
+  so every tool that starts a helper script from `%APPDATA%` or `%TEMP%` looked
+  like the Docusment dropper. A script now needs one more piece of evidence: a
+  machine-made name (`1.bat`), placement directly in `%TEMP%`, or malware script
+  markers in its content. The same applies to a startup item pointing at a script
+  that has already been deleted.
+- **One signal is no longer counted twice.** `rules.json` written by the program
+  itself already holds the built-in patterns, and merging it back into the
+  defaults added each one a second time. A command with a single medium signal
+  (`hidden-powershell`) reached the "two medium signals" threshold on its own and
+  was reported. Duplicate patterns and duplicate reason codes are now ignored.
+- **Self-test** grew to 107 checks, replaying the `supervise_export.ps1` Run value
+  next to the dropper cases (`1.bat`, a script with `WScript.Shell` markers) that
+  must still be caught.
+
 ## What is new in 3.3.8
 
 - **Accented file names are no longer "random".** The 3.3.7 run on the second

@@ -2357,6 +2357,14 @@ namespace ShieldGate
                              "no false positives on accented document names, Office temp files, GUID caches or base64 names; only runnable files");
                 }
             }
+            public static string BenignScriptRun
+            {
+                get
+                {
+                    return T("không báo nhầm mục Run chạy script tên người đặt trong %TEMP%; script tên số hoặc có marker vẫn bắt",
+                             "no false positive on a Run item launching a human-named script from %TEMP%; numeric names and malware markers are still caught");
+                }
+            }
             public static string ImpostorChild
             {
                 get

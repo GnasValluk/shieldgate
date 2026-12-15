@@ -518,7 +518,10 @@ namespace ShieldGate
             }
         }
 
-        // Mẫu regex hỏng bị bỏ qua thay vì làm sập cả tệp luật.
+        // Mẫu regex hỏng bị bỏ qua thay vì làm sập cả tệp luật. Mẫu trùng hoàn
+        // toàn với mặc định trong mã thì bỏ: rules.json do chính chương trình
+        // sinh ra đã có sẵn các mẫu đó, nạp lại sẽ đếm một dấu hiệu hai lần và
+        // đẩy mục vô hại qua ngưỡng "hai dấu hiệu trung bình".
         private static void MergePatterns(List<string[]> target, List<object> rows)
         {
             if (rows == null) return;
@@ -532,6 +535,15 @@ namespace ShieldGate
                 if (pattern.Length > 500) continue;
                 try { new Regex(pattern); }
                 catch { continue; }
+                bool dup = false;
+                foreach (string[] e in target)
+                    if (string.Equals(e[0], pattern, StringComparison.Ordinal)
+                        && string.Equals(e[1], code, StringComparison.Ordinal))
+                    {
+                        dup = true;
+                        break;
+                    }
+                if (dup) continue;
                 target.Add(new string[] { pattern, code });
             }
         }
