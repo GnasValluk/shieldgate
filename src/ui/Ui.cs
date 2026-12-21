@@ -578,6 +578,153 @@ namespace ShieldGate
         }
     }
 
+    // ---------------------------------------------------------- thanh tiến độ
+
+    // Thanh tiến độ tự vẽ cho lần kiểm tra máy: mục tiêu phần trăm do PcScan
+    // báo theo từng giai đoạn, phần tô chạy mượt tới mục tiêu và có vệt sáng
+    // quét ngang để người dùng thấy ứng dụng vẫn đang làm việc thay vì đứng hình.
+    internal sealed class ScanProgress : Control
+    {
+        private readonly Timer _timer;
+        private float _shown;
+        private float _target;
+        private float _phase;
+        private bool _running;
+
+        public ScanProgress()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            TabStop = false;
+            AccessibleRole = AccessibleRole.ProgressBar;
+            AccessibleName = S.Overview.ScanProgressName;
+            SetStyle(ControlStyles.Selectable, false);
+            _timer = new Timer();
+            _timer.Interval = 33;
+            _timer.Tick += delegate
+            {
+                if (_shown < _target)
+                {
+                    float step = (_target - _shown) * 0.18f;
+                    if (step < 0.35f) step = 0.35f;
+                    _shown += step;
+                    if (_shown > _target) _shown = _target;
+                }
+                _phase += 0.05f;
+                if (_phase >= 1f) _phase -= 1f;
+                Invalidate();
+            };
+        }
+
+        public void Begin()
+        {
+            if (_running) return;
+            _shown = 0f;
+            _target = 0f;
+            _phase = 0f;
+            _running = true;
+            if (Visible && !_timer.Enabled) _timer.Start();
+            Invalidate();
+        }
+
+        public void SetPercent(int percent)
+        {
+            if (percent < 0) percent = 0;
+            if (percent > 100) percent = 100;
+            _target = percent;
+            if (_shown < 1f && _target > 0f) _shown = Math.Min(_target, 4f);
+            AccessibleDescription = S.Overview.ScanPercent(percent);
+            Invalidate();
+        }
+
+        public void Stop()
+        {
+            _running = false;
+            _timer.Stop();
+            _shown = 0f;
+            _target = 0f;
+            _phase = 0f;
+            Invalidate();
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (!Visible) _timer.Stop();
+            else if (_running && !_timer.Enabled) _timer.Start();
+            Invalidate();
+        }
+
+        private static GraphicsPath RoundRect(float x, float y, float w, float h, float r)
+        {
+            GraphicsPath p = new GraphicsPath();
+            if (w <= 0f || h <= 0f) return p;
+            if (r > w / 2f) r = w / 2f;
+            if (r > h / 2f) r = h / 2f;
+            if (r < 0.5f)
+            {
+                p.AddRectangle(new RectangleF(x, y, w, h));
+                return p;
+            }
+            float d = r * 2f;
+            p.AddArc(x, y, d, d, 180, 90);
+            p.AddArc(x + w - d, y, d, d, 270, 90);
+            p.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+            p.AddArc(x, y + h - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Parent == null ? Theme.Surface : Parent.BackColor);
+            int pad = Ui.Px(1);
+            int h = Math.Max(Ui.Px(6), Math.Min(Height - pad * 2, Ui.Px(8)));
+            if (h > Height) h = Height;
+            int y = (Height - h) / 2;
+            float trackX = pad;
+            float trackW = Math.Max(0, Width - pad * 2);
+            if (trackW <= 0f || h <= 0) return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float radius = h / 2f;
+            using (GraphicsPath tp = RoundRect(trackX, y, trackW, h, radius))
+            using (SolidBrush tb = new SolidBrush(Theme.Line))
+                g.FillPath(tb, tp);
+
+            float pct = _shown;
+            if (pct < 0f) pct = 0f;
+            if (pct > 100f) pct = 100f;
+            if (pct <= 0.01f) return;
+            float fillW = Math.Max(h, trackW * pct / 100f);
+            if (fillW > trackW) fillW = trackW;
+            using (GraphicsPath fp = RoundRect(trackX, y, fillW, h, radius))
+            {
+                using (SolidBrush fb = new SolidBrush(Theme.Accent))
+                    g.FillPath(fb, fp);
+                // Vệt sáng chỉ vẽ bên trong phần đã tô để đầu thanh vẫn gọn.
+                GraphicsState state = g.Save();
+                try
+                {
+                    g.SetClip(fp, CombineMode.Intersect);
+                    float bandW = Math.Max(Ui.Px(40), trackW * 0.18f);
+                    float bx = trackX - bandW + (trackW + bandW) * _phase;
+                    using (SolidBrush shine = new SolidBrush(Color.FromArgb(64, 255, 255, 255)))
+                        g.FillRectangle(shine, bx, y, bandW, h);
+                }
+                finally { g.Restore(state); }
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _timer.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
     // ------------------------------------------------------------- thanh lọc
 
     internal sealed class Segment : Control

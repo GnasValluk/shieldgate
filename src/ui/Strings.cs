@@ -85,6 +85,8 @@ namespace ShieldGate
             }
             public static string ActionProtect { get { return T("Bật bảo vệ", "Turn on protection"); } }
             public static string ActionScan { get { return T("Kiểm tra máy", "Check this computer"); } }
+            public static string ScanProgressName { get { return T("Tiến độ kiểm tra máy tính", "Computer check progress"); } }
+            public static string ScanPercent(int n) { return n + "%"; }
             public static string ActionSeeFiles(int n) { return T("Xem " + n + " tệp", "View " + n + " files"); }
             public static string ActionLog { get { return T("Xem nhật ký", "View log"); } }
             public static string Cancel { get { return T("Huỷ", "Cancel"); } }
@@ -2491,6 +2493,22 @@ namespace ShieldGate
                 {
                     return T("rules.json có mục badusb phiên bản 6; giá trị âm/quá lớn bị kẹp về khoảng an toàn",
                              "rules.json has a version-6 badusb section; negative or huge values are clamped to a safe range");
+                }
+            }
+            public static string ServicePayloadLink
+            {
+                get
+                {
+                    return T("thư mục dịch vụ đáng ngờ không bị coi là thư mục payload; chỉ nối tiến trình khi có tệp payload thật",
+                             "a suspicious service folder is not treated as a payload folder; only real payload files link processes");
+                }
+            }
+            public static string ServiceSignedPublic
+            {
+                get
+                {
+                    return T("dịch vụ có chữ ký trong Users\\Public tên bình thường không bị báo; thiếu chữ ký, tên số/ngẫu nhiên hoặc trùng payload vẫn báo",
+                             "a signed service in Users\\Public with an ordinary name is skipped; unsigned, numeric/random names or payload matches are still reported");
                 }
             }
         }

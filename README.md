@@ -46,6 +46,33 @@ Vietnamese and English interface. See [PRIVACY.md](PRIVACY.md).
 | <img src="docs/screenshots/protect.png" alt="Protection switches"> | <img src="docs/screenshots/devices.png" alt="Peripheral devices and event timeline"> | <img src="docs/screenshots/drive-repair.png" alt="Drive repair with icon toolbar"> |
 | One switch per policy, with a plain-language note on what it blocks | Inventory with VID/PID/serial, trust marks, event timeline | Diagnose, preview, back up, check the file system; icons name themselves on hover |
 
+## What is new in 3.4.0
+
+- **A suspicious service folder is no longer called a payload folder.** The
+  machine check on 2026-12-21 reported 18 items. Four were the real Docusment
+  bundle (`assistant`, `assistantOrz\opera.exe`, `%TEMP%\1.exe`, `icudtl.dat`).
+  The other 14 came from `C:\Users\Public\Documents\AgentFMC`, which has four
+  services but no payload files. Every process in that folder was labelled
+  `FakeProcess ... (chay tu thu muc co payload)` and an extra `process-image`
+  was queued for quarantine even though no payload existed there. Only a fake
+  folder or a directory with a real payload file (name, size or hash) now links
+  its processes.
+- **Signed services with ordinary names in `Users\Public` are left alone.**
+  Some legitimate security/management suites install under
+  `C:\Users\Public\Documents`. A service binary there is skipped only when the
+  file exists, has a valid signature, is not a payload match and its name is not
+  numeric or random. Unsigned binaries, payload copies and odd names are still
+  reported, and Windows, Program Files and Windows Defender exclusions are
+  unchanged.
+- **The computer check shows progress and keeps moving.** While checking, the
+  Overview screen now displays a spinning indicator, the current stage, a
+  percentage and a self-drawn progress bar that eases towards the real scan
+  stage and sweeps a highlight across the filled part, so a slow check no
+  longer looks frozen. Cancel still works and the layout stays DPI-aware and
+  keyboard/screen-reader labelled.
+- **Self-test** grew to 109 checks, covering the service-folder/payload link
+  regression and the signed-service rule.
+
 ## What is new in 3.3.9
 
 - **A human-named script launched from a Run key is no longer "critical".**

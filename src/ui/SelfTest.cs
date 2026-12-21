@@ -36,7 +36,7 @@ namespace ShieldGate
             Policy.PauseAllowed = false;
 
             int passed = 0;
-            int total = 107;
+            int total = 109;
             string firstError = "";
 
             Action<string, bool> check = delegate(string what, bool ok)
@@ -2840,6 +2840,89 @@ namespace ShieldGate
                 check(S.Selftest.BenignScriptRun, false);
                 Console.WriteLine("  " + e.Message);
             }
+
+            // 84. Máy 12/2026: cụm AgentFMC có 4 dịch vụ ngoài Windows/Program Files;
+            //     LinkProcessesToPayloads cũ thêm luôn thư mục dịch vụ vào danh sách
+            //     thư mục payload nên 5 tiến trình trong đó bị báo FakeProcess
+            //     "(chay tu thu muc co payload)" và thêm DroppedFile process-image
+            //     dù thư mục không có tệp payload nào. Chỉ thư mục giả hoặc thư mục
+            //     có tệp trùng tên/kích thước/hash payload mới được nối tiến trình.
+            bool serviceLink = false;
+            try
+            {
+                string svcDir = Path.Combine(root, "svc-no-payload");
+                Directory.CreateDirectory(svcDir);
+                List<PcItem> onlySvc = new List<PcItem>();
+                PcItem svc = new PcItem();
+                svc.Kind = PcKind.Service;
+                svc.Data["image"] = Path.Combine(svcDir, "MiAV_WD.exe");
+                onlySvc.Add(svc);
+                List<string> noDirs = PcScan.PayloadDirs(onlySvc);
+
+                string payDir = Path.Combine(root, "real-payload");
+                Directory.CreateDirectory(payDir);
+                string payFile = Path.Combine(payDir, "adback.dat");
+                File.WriteAllText(payFile, "");
+                List<PcItem> withPayload = new List<PcItem>(onlySvc);
+                PcItem dropped = new PcItem();
+                dropped.Kind = PcKind.DroppedFile;
+                dropped.Data["path"] = payFile;
+                withPayload.Add(dropped);
+                List<string> payDirs = PcScan.PayloadDirs(withPayload);
+                bool hasPay = false, hasSvc = false;
+                foreach (string d in payDirs)
+                {
+                    if (string.Equals(d, payDir, StringComparison.OrdinalIgnoreCase)) hasPay = true;
+                    if (string.Equals(d, svcDir, StringComparison.OrdinalIgnoreCase)) hasSvc = true;
+                }
+
+                List<PcItem> fakeOnly = new List<PcItem>();
+                PcItem ff = new PcItem();
+                ff.Kind = PcKind.DriveFakeFolder;
+                ff.Data["root"] = root;
+                ff.Data["folder"] = "Docusment";
+                fakeOnly.Add(ff);
+                bool hasFake = false;
+                foreach (string d in PcScan.PayloadDirs(fakeOnly))
+                    if (string.Equals(d, Path.Combine(root, "Docusment"),
+                                      StringComparison.OrdinalIgnoreCase)) hasFake = true;
+
+                serviceLink = noDirs.Count == 0 && hasPay && !hasSvc && hasFake;
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine("  " + e.Message);
+            }
+            check(S.Selftest.ServicePayloadLink, serviceLink);
+
+            // 85. Dịch vụ có chữ ký trong Users\Public tên bình thường (như bộ
+            //     AgentFMC) không còn bị báo chỉ vì nằm trong thư mục người dùng
+            //     ghi được; thiếu chữ ký, tên số/ngẫu nhiên, trùng payload hoặc
+            //     ngoài Public thì vẫn báo như trước.
+            bool signedPublic = false;
+            try
+            {
+                signedPublic =
+                    PcScan.ServiceBenignSignedInPublic(
+                        @"C:\Users\Public\Documents\AgentFMC\MiAV_WD.exe", true, true)
+                    && !PcScan.ServiceBenignSignedInPublic(
+                        @"C:\Users\Public\svc.exe", true, false)
+                    && !PcScan.ServiceBenignSignedInPublic(
+                        @"C:\Users\Public\1.exe", true, true)
+                    && !PcScan.ServiceBenignSignedInPublic(
+                        @"C:\Users\Public\bZBADQW@D[NB^]NEK>A^.exe", true, true)
+                    && !PcScan.ServiceBenignSignedInPublic(
+                        @"C:\Users\Public\adback.dat", true, true)
+                    && !PcScan.ServiceBenignSignedInPublic(
+                        @"C:\ProgramData\AgentFMC\MiAV_WD.exe", true, true)
+                    && PcScan.ServiceSuspicious("MiAVWD",
+                        @"""C:\Users\Public\Documents\AgentFMC\MiAV_WD.exe""", 2, 0x10);
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine("  " + e.Message);
+            }
+            check(S.Selftest.ServiceSignedPublic, signedPublic);
 
             try { Directory.Delete(root, true); }
             catch { }

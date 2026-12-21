@@ -16,17 +16,20 @@ namespace ShieldGate
         private bool _scanning;
         private volatile bool _cancel;
         private volatile string _stage = "";
+        private volatile int _progressPercent;
         private DateTime _scanStarted;
         private bool _refreshing;
         private PrimaryMode _primaryMode = PrimaryMode.Scan;
 
         private readonly System.Windows.Forms.Timer _stageTimer;
         private Label _title, _stateTitle, _stateSub, _drivesTitle, _emptyTitle, _emptyHint;
-        private Label _protectTitle, _protectText, _quarTitle, _quarText;
+        private Label _protectTitle, _protectText, _quarTitle, _quarText, _progressText;
         private Glyph _stateIcon;
         private FlatButton _primary;
         private LinkText _secondary, _refresh, _protectLink, _quarLink, _quarClean;
         private DriveList _drives;
+        private Spinner _spinner;
+        private ScanProgress _progress;
 
         private int _drivesLine, _protectLine, _quarLine, _protectRowY;
 
@@ -52,6 +55,19 @@ namespace ShieldGate
             _stateSub = MakeLabel("", Theme.Body, Theme.InkMuted);
             _stateSub.AutoEllipsis = true;
             Controls.Add(_stateSub);
+
+            _spinner = new Spinner();
+            _spinner.Visible = false;
+            Controls.Add(_spinner);
+
+            _progress = new ScanProgress();
+            _progress.Visible = false;
+            Controls.Add(_progress);
+
+            _progressText = MakeLabel("", Theme.SmallStrong, Theme.InkMuted);
+            _progressText.TextAlign = ContentAlignment.MiddleRight;
+            _progressText.Visible = false;
+            Controls.Add(_progressText);
 
             _primary = MakeButton(S.Overview.ActionScan, ButtonKind.Primary);
             _primary.Click += delegate { OnPrimary(); };
@@ -105,7 +121,11 @@ namespace ShieldGate
             _stageTimer.Interval = 120;
             _stageTimer.Tick += delegate
             {
-                if (_scanning) _stateSub.Text = _stage;
+                if (!_scanning) return;
+                _stateSub.Text = _stage;
+                int pct = _progressPercent;
+                _progress.SetPercent(pct);
+                _progressText.Text = S.Overview.ScanPercent(pct);
             };
 
             UpdateState();
@@ -205,8 +225,26 @@ namespace ShieldGate
                 _secondary.Visible = true;
             }
 
-            if (_primaryMode == PrimaryMode.Cancel) _stageTimer.Start();
-            else _stageTimer.Stop();
+            if (_primaryMode == PrimaryMode.Cancel)
+            {
+                _stageTimer.Start();
+                _spinner.Visible = true;
+                _spinner.Run(true);
+                _progress.Visible = true;
+                _progressText.Visible = true;
+                _progress.Begin();
+                _progress.SetPercent(_progressPercent);
+                _progressText.Text = S.Overview.ScanPercent(_progressPercent);
+            }
+            else
+            {
+                _stageTimer.Stop();
+                _spinner.Visible = false;
+                _spinner.Run(false);
+                _progress.Visible = false;
+                _progressText.Visible = false;
+                _progress.Stop();
+            }
 
             LayoutPage();
         }
@@ -246,6 +284,7 @@ namespace ShieldGate
             _scanning = true;
             _cancel = false;
             _scanStarted = DateTime.Now;
+            _progressPercent = 4;
             _stage = S.Pc.StageStartup;
             UpdateState();
 
@@ -255,7 +294,8 @@ namespace ShieldGate
                 try
                 {
                     found = PcScan.Detect(delegate(string stage) { _stage = stage; },
-                                          delegate { return _cancel; });
+                                          delegate { return _cancel; },
+                                          delegate(int percent) { _progressPercent = percent; });
                 }
                 catch (Exception e)
                 {
@@ -276,6 +316,7 @@ namespace ShieldGate
         private void FinishScan(List<PcItem> found)
         {
             _stageTimer.Stop();
+            _progress.Stop();
             bool cancelled = _cancel;
             _scanning = false;
             _cancel = false;
@@ -489,11 +530,19 @@ namespace ShieldGate
             int refreshW = Ui.Measure(S.Overview.Refresh, Theme.Small).Width + Ui.Px(24);
             _refresh.Bounds = new Rectangle(right - refreshW, Ui.Px(28), refreshW, Ui.Px(22));
 
+            int contentX = pad + Ui.Px(34);
             _stateIcon.Bounds = Ui.Rect(Theme.PagePad, 82, 24, 24);
-            _stateTitle.Bounds = new Rectangle(pad + Ui.Px(34), Ui.Px(76),
-                width - Ui.Px(34), Ui.Px(32));
-            _stateSub.Bounds = new Rectangle(pad + Ui.Px(34), Ui.Px(108),
-                width - Ui.Px(34), Ui.Px(24));
+            _stateTitle.Bounds = new Rectangle(contentX, Ui.Px(76),
+                Math.Max(Ui.Px(80), right - contentX), Ui.Px(32));
+            // Chừa chỗ bên phải cho vòng xoay để chữ không đè lên vòng xoay.
+            _stateSub.Bounds = new Rectangle(contentX, Ui.Px(108),
+                Math.Max(Ui.Px(80), right - contentX - Ui.Px(28)), Ui.Px(24));
+            _spinner.Bounds = new Rectangle(right - Ui.Px(20), Ui.Px(111),
+                Ui.Px(18), Ui.Px(18));
+            _progress.Bounds = new Rectangle(contentX, Ui.Px(138),
+                Math.Max(Ui.Px(80), right - contentX - Ui.Px(54)), Ui.Px(12));
+            _progressText.Bounds = new Rectangle(right - Ui.Px(46), Ui.Px(133),
+                Ui.Px(46), Ui.Px(22));
 
             // Giữ bề rộng nút chính ổn định giữa các trạng thái: nếu nút co lại
             // (ví dụ "Kiểm tra máy" → "Huỷ"), cú bấm tiếp theo rơi ra ngoài nút và
@@ -502,17 +551,17 @@ namespace ShieldGate
                            Math.Max(TextWidth(S.Overview.ActionScan, Theme.BodyStrong),
                                     Math.Max(TextWidth(S.Overview.ActionProtect, Theme.BodyStrong),
                                              TextWidth(S.Overview.Cancel, Theme.BodyStrong))));
-            _primary.Bounds = new Rectangle(pad, Ui.Px(152),
+            _primary.Bounds = new Rectangle(pad, Ui.Px(164),
                 primaryW, Ui.Px(Theme.ControlHeight));
 
             int secW = Ui.Measure(_secondary.Text, Theme.Small).Width + Ui.Px(4);
-            _secondary.Bounds = new Rectangle(_primary.Right + Ui.Px(22), Ui.Px(160),
+            _secondary.Bounds = new Rectangle(_primary.Right + Ui.Px(22), Ui.Px(172),
                 secW, Ui.Px(22));
 
-            _drivesTitle.Bounds = Ui.Rect(Theme.PagePad, 214, 200, 20);
-            _drivesLine = Ui.Px(240);
+            _drivesTitle.Bounds = Ui.Rect(Theme.PagePad, 226, 200, 20);
+            _drivesLine = Ui.Px(252);
 
-            _drives.Bounds = new Rectangle(pad, Ui.Px(248), width, _drives.Height);
+            _drives.Bounds = new Rectangle(pad, Ui.Px(260), width, _drives.Height);
             bool hasDrives = _drives.Rows.Count > 0;
             _drives.Visible = hasDrives;
             _emptyTitle.Visible = !hasDrives;
@@ -521,13 +570,13 @@ namespace ShieldGate
             int afterDrives;
             if (hasDrives)
             {
-                afterDrives = Ui.Px(248) + _drives.Rows.Count * _drives.RowHeight;
+                afterDrives = Ui.Px(260) + _drives.Rows.Count * _drives.RowHeight;
             }
             else
             {
-                _emptyTitle.Bounds = new Rectangle(pad, Ui.Px(250), width, Ui.Px(22));
-                _emptyHint.Bounds = new Rectangle(pad, Ui.Px(274), width, Ui.Px(20));
-                afterDrives = Ui.Px(304);
+                _emptyTitle.Bounds = new Rectangle(pad, Ui.Px(262), width, Ui.Px(22));
+                _emptyHint.Bounds = new Rectangle(pad, Ui.Px(286), width, Ui.Px(20));
+                afterDrives = Ui.Px(316);
             }
 
             int protectY = afterDrives + Ui.Px(22);

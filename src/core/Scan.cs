@@ -1170,7 +1170,7 @@ namespace ShieldGate
             item.ManualReason = S.Pc.DriveLocked;
         }
 
-        public static List<PcItem> Detect(Action<string> stage, Func<bool> cancelled)
+        public static List<PcItem> Detect(Action<string> stage, Func<bool> cancelled, Action<int> progress = null)
         {
             List<PcItem> list = new List<PcItem>();
             RegistryHive[] hives = { RegistryHive.CurrentUser, RegistryHive.LocalMachine };
@@ -1186,6 +1186,7 @@ namespace ShieldGate
             };
 
             if (stage != null) stage(S.Pc.StageStartup);
+            if (progress != null) progress(4);
             foreach (RegistryHive hive in hives)
             {
                 if (cancelled != null && cancelled()) return list;
@@ -1206,6 +1207,7 @@ namespace ShieldGate
             }
 
             if (stage != null) stage(S.Pc.StageLogin);
+            if (progress != null) progress(10);
             string wlPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
             object val;
             RegistryValueKind kind;
@@ -1256,6 +1258,7 @@ namespace ShieldGate
 
             if (cancelled != null && cancelled()) return list;
             if (stage != null) stage(S.Pc.StageDrives);
+            if (progress != null) progress(18);
             string mp = @"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2";
             foreach (string child in Reg.SubKeys(RegistryHive.CurrentUser, mp))
             {
@@ -1279,10 +1282,12 @@ namespace ShieldGate
                     ScanStartupDir(dir, list);
 
             if (stage != null) stage(S.Pc.StageTasks);
+            if (progress != null) progress(26);
             ScanTasks(list);
 
             if (cancelled != null && cancelled()) return list;
             if (stage != null) stage(S.Pc.StageProcesses);
+            if (progress != null) progress(34);
             try
             {
                 foreach (ManagementObject mo in ScriptProcesses())
@@ -1307,11 +1312,13 @@ namespace ShieldGate
             }
             catch { }
 
+            if (progress != null) progress(42);
             ScanDropDirs(list);
             ScanPayloadTrees(list);
             ScanImpostors(list);
             ScanOddProcesses(list);
             if (stage != null) stage(S.Pc.StageServices);
+            if (progress != null) progress(52);
             ScanServices(list);
             LinkProcessesToPayloads(list);
             ScanUserProcesses(list);
@@ -1321,6 +1328,7 @@ namespace ShieldGate
             // va giau du lieu. Quet goc o de tim ban sao tren may bi nhiem.
             if (cancelled != null && cancelled()) return list;
             if (stage != null) stage(S.Pc.StageDrives);
+            if (progress != null) progress(64);
             ScanDriveRoots(list);
             ScanDriveShortcuts(list);
             ScanUserFolders(list);
@@ -1332,15 +1340,18 @@ namespace ShieldGate
             // WMI co the chay script moi khi cam USB ma khong co tien trinh thuong tru.
             if (cancelled != null && cancelled()) return list;
             if (stage != null) stage(S.Pc.StageWmi);
+            if (progress != null) progress(80);
             ScanWmi(list);
             ScanLnkAssoc(list);
 
             // Registry: các khoá File Explorer bị virus phá hoại hoặc ghi đè.
             if (cancelled != null && cancelled()) return list;
             if (stage != null) stage(S.Pc.StageRegistry);
+            if (progress != null) progress(90);
             ScanRegistry(list);
 
             if (stage != null) stage(S.Pc.StageDefender);
+            if (progress != null) progress(96);
             try
             {
                 ManagementScope scope = new ManagementScope(@"\\.\root\Microsoft\Windows\Defender");
@@ -1361,6 +1372,7 @@ namespace ShieldGate
             }
             catch { }
 
+            if (progress != null) progress(100);
             list.Sort(delegate(PcItem a, PcItem b) { return (a.High ? 0 : 1).CompareTo(b.High ? 0 : 1); });
             return list;
         }
@@ -1732,7 +1744,21 @@ namespace ShieldGate
 
             if (Regex.IsMatch(lower,
                     @"\\(appdata|temp|programdata|users\\public|downloads|desktop|documents)\\"))
+            {
+                // Bo bao ve hop phap (vd AgentFMC/MiAV trong Users\Public\Documents)
+                // tung bi bao 4 dich vu + 4 anh dich vu. Neu tep co chu ky hop le,
+                // ten binh thuong va khong trung mau payload thi bo qua; tep thieu
+                // chu ky, ten so/ngau nhien hoac trung payload van bi bao.
+                if (lower.IndexOf(@"\users\public\", StringComparison.Ordinal) >= 0)
+                {
+                    bool exists = false;
+                    try { exists = File.Exists(exe); }
+                    catch { }
+                    bool signed = exists && ShieldGate.Detect.IsSigned(exe);
+                    if (ServiceBenignSignedInPublic(exe, exists, signed)) return false;
+                }
                 return true;
+            }
             if (exe.IndexOf('\\') < 0) return true;
             // Duong dan la khac (D:\Apps, C:\Tools...): chi bao khi tep khong co
             // chu ky so, vi trinh cai dat hop le co the dat dich vu o day.
@@ -1742,6 +1768,26 @@ namespace ShieldGate
                 return !ShieldGate.Detect.IsSigned(exe);
             }
             catch { return true; }
+        }
+
+        // Dich vu dat trong Users\Public la bat thuong, nhung mot so bo bao ve/
+        // quan ly hop phap cai vao Documents cua Public. Chi tha khi tep ton tai,
+        // chu ky xac minh duoc, ten khong phai dang so/ngau nhien va khong trung
+        // ten/kich thuoc/hash payload. Tach rieng de self-test kiem duoc ca nhanh
+        // chu ky ma khong phai tao tep co chu ky that.
+        internal static bool ServiceBenignSignedInPublic(string exe, bool exists, bool signed)
+        {
+            if (!exists || !signed || string.IsNullOrEmpty(exe)) return false;
+            string lower = exe.ToLowerInvariant();
+            if (lower.IndexOf(@"\users\public\", StringComparison.Ordinal) < 0) return false;
+            string leaf = ShieldGate.Detect.Leaf(exe);
+            if (ShieldGate.Detect.PayloadNames.Contains(leaf)) return false;
+            if (Regex.IsMatch(leaf, @"^\d{1,3}\.(exe|scr|com|pif)$", RegexOptions.IgnoreCase))
+                return false;
+            if (ShieldGate.Detect.IsRandomName(leaf)) return false;
+            try { if (ShieldGate.Detect.IsPayloadFile(exe)) return false; }
+            catch { return false; }
+            return true;
         }
 
         // ImagePath co the la "\??\C:\...", "%SystemRoot%\...", co ngoac kep va
@@ -1787,9 +1833,44 @@ namespace ShieldGate
         // quét nền sẽ lặp mãi (nhật ký máy bệnh 05/11: 50 lần trong 27 phút).
         // Bộ lọc theo tên (wscript/mshta, tên hệ thống giả, tên số) bỏ sót exe
         // lạ hoặc exe có chữ ký bị lợi dụng, nên phải nối theo thư mục.
-        private static void LinkProcessesToPayloads(List<PcItem> findings)
+        internal static List<string> PayloadDirs(IList<PcItem> findings)
         {
             List<string> dirs = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (findings == null) return dirs;
+            foreach (PcItem x in findings)
+            {
+                if (x == null) continue;
+                string d = "";
+                if (x.Kind == PcKind.DriveFakeFolder)
+                {
+                    string root = Str(x, "root"), folder = Str(x, "folder");
+                    if (root.Length > 0 && folder.Length > 0)
+                        d = root.TrimEnd('\\') + "\\" + folder;
+                }
+                else
+                {
+                    // Chi noi theo tep payload thuc su (ten/kich thuoc/hash).
+                    // Truoc day moi thu muc cua PcKind.Service cung duoc them vao
+                    // day, nen chi vi mot dich vu nam ngoai Windows/Program Files
+                    // ma moi tien trinh trong thu muc do bi bao FakeProcess
+                    // "(chay tu thu muc co payload)" va them DroppedFile trung,
+                    // du trong thu muc khong co payload nao (AgentFMC 12/2026).
+                    string p = Str(x, "path");
+                    if (p.Length == 0) continue;
+                    if (!ShieldGate.Detect.IsPayloadFile(p)) continue;
+                    d = ShieldGate.Detect.DirName(p);
+                }
+                d = d.TrimEnd('\\');
+                if (d.Length == 0 || !seen.Add(d)) continue;
+                dirs.Add(d);
+            }
+            return dirs;
+        }
+
+        private static void LinkProcessesToPayloads(List<PcItem> findings)
+        {
+            List<string> dirs = PayloadDirs(findings);
             HashSet<int> known = new HashSet<int>();
             HashSet<string> knownFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (PcItem x in findings)
@@ -1800,31 +1881,8 @@ namespace ShieldGate
                     if (x.Data.ContainsKey("pid") && int.TryParse(Convert.ToString(x.Data["pid"]), out id))
                         known.Add(id);
                 }
-                if (x.Kind == PcKind.DriveFakeFolder)
-                {
-                    string root = Str(x, "root"), folder = Str(x, "folder");
-                    if (root.Length > 0 && folder.Length > 0)
-                        dirs.Add(System.IO.Path.Combine(root, folder));
-                    continue;
-                }
-                if (x.Kind == PcKind.Service)
-                {
-                    string img = Str(x, "image");
-                    string sd = img.Length > 0 ? System.IO.Path.GetDirectoryName(img) : "";
-                    if (!string.IsNullOrEmpty(sd)) dirs.Add(sd);
-                    continue;
-                }
                 string p = Str(x, "path");
-                if (p.Length == 0) continue;
-                knownFiles.Add(p);
-                // Chỉ nối theo tệp payload đã biết (tên/kích thước/hash). Nối theo
-                // mọi tệp đáng ngờ sẽ kéo theo thư mục Desktop/Documents và báo
-                // nhầm ứng dụng portable của người dùng.
-                if (ShieldGate.Detect.IsPayloadFile(p))
-                {
-                    string d = System.IO.Path.GetDirectoryName(p);
-                    if (!string.IsNullOrEmpty(d)) dirs.Add(d);
-                }
+                if (p.Length > 0) knownFiles.Add(p);
             }
             if (dirs.Count == 0) return;
 
